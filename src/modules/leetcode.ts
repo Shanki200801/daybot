@@ -28,7 +28,7 @@ async function section(deps: Deps): Promise<Section> {
   const heading = "🧩 LeetCode daily";
   const q = await fetchDaily(deps);
   if (!q) return { heading, lines: ["unavailable today"] };
-  return { heading, lines: [`${q.id}. ${q.title} · ${q.difficulty}`], buttons: [[{ label: "Open", url: q.url }]] };
+  return { heading, lines: [`${q.id}. ${q.title} · ${q.difficulty}`], buttons: [[{ label: "Open LeetCode", url: q.url }]] };
 }
 
 export const leetcodeModule: Module = {

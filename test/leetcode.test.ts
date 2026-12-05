@@ -29,7 +29,7 @@ describe("leetcode", () => {
     expect(s).toEqual({
       heading: "🧩 LeetCode daily",
       lines: ["3561. Resulting String After Adjacent Removals · Medium"],
-      buttons: [[{ label: "Open", url: "https://leetcode.com/problems/resulting-string-after-adjacent-removals/" }]],
+      buttons: [[{ label: "Open LeetCode", url: "https://leetcode.com/problems/resulting-string-after-adjacent-removals/" }]],
     });
   });
 
@@ -44,6 +44,6 @@ describe("leetcode", () => {
     const ctx = await buildCtx(e, testDeps({ fetch: fakeFetch({ [LC]: () => json(daily) }), transport: t }));
     await leetcodeModule.commands!.find((c) => c.name === "lc")!.run(ctx, "");
     expect(t.sent[0].sections?.[0].lines).toEqual(["3561. Resulting String After Adjacent Removals · Medium"]);
-    expect(t.sent[0].buttons?.[0][0]).toMatchObject({ label: "Open" });
+    expect(t.sent[0].buttons?.[0][0]).toMatchObject({ label: "Open LeetCode" });
   });
 });

@@ -13,6 +13,10 @@ const NOW = "2026-12-06T00:15:00Z"; // 05:45 IST
 const PERSONAL = "GET https://api.github.com/users/octo-personal/events";
 const WORK = "GET https://api.github.com/users/octo-work/events";
 const yesterday = localDayRange("2026-12-05", "Asia/Kolkata");
+const extras = {
+  "GET https://api.github.com/repos/octo-personal/daybot/compare/a0...a1": () => json({ total_commits: 3 }),
+  "GET https://api.github.com/repos/octo-personal/tgnotify/pulls/2": () => json({ title: "feat: messaging SDK" }),
+};
 
 async function ctxWith(routes: Parameters<typeof fakeFetch>[0], ai: string | null = null): Promise<Ctx> {
   const ctx = await buildCtx(e, testDeps({ fetch: fakeFetch(routes), now: fixedClock(NOW), transport: new FakeTransport() }));
@@ -27,18 +31,32 @@ beforeEach(async () => {
 
 describe("fetchActivity", () => {
   it("counts yesterday in IST only, maps PRs/reviews/issues/comments", async () => {
-    const f = fakeFetch({ [PERSONAL]: () => json(events) });
+    const f = fakeFetch({ [PERSONAL]: () => json(events), ...extras });
     const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
-    expect(a.pushes).toEqual([{ repo: "octo-personal/daybot", commits: 3, branch: "main" }]);
-    expect(a.prsMerged).toEqual(["#2 feat: messaging SDK"]);
-    expect(a.prsOpened).toEqual(["#3 docs: readme"]);
-    expect(a.reviews).toEqual(["#4 fix: typo"]);
-    expect(a.issues).toEqual(["#1 board ideas"]);
+    expect(a.pushes).toEqual([{ repo: "octo-personal/notes", commits: 2, branch: "main" }, { repo: "octo-personal/daybot", commits: 3, branch: "main" }]);
+    expect(a.prsMerged).toEqual(["tgnotify#2 feat: messaging SDK"]);
+    expect(a.prsOpened).toEqual(["tgnotify#3 docs: readme"]);
+    expect(a.reviews).toEqual(["tgnotify#4 fix: typo"]);
+    expect(a.issues).toEqual(["daybot#1 board ideas"]);
     expect(a.comments).toBe(1);
-    expect(a.repos.sort()).toEqual(["octo-personal/daybot", "octo-personal/tgnotify"]);
-    expect(f.calls).toHaveLength(1); // last event is older than the range
+    expect(a.repos.sort()).toEqual(["octo-personal/daybot", "octo-personal/notes", "octo-personal/tgnotify"]);
+    expect(f.calls.filter((c) => c.url.includes("/events"))).toHaveLength(1); // page not full
     expect(f.calls[0].headers.get("authorization")).toBe("Bearer tok");
     expect(f.calls[0].headers.get("user-agent")).toBe("daybot");
+  });
+
+  it("a push whose commit count can't be fetched counts as 1; PR title lookup failure keeps the number", async () => {
+    const f = fakeFetch({ [PERSONAL]: () => json(events) , "GET https://api.github.com/repos/octo-personal/daybot/compare/a0...a1": () => json({}, 404), "GET https://api.github.com/repos/octo-personal/tgnotify/pulls/2": () => json({}, 404) });
+    const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
+    expect(a.pushes.find((p) => p.repo === "octo-personal/daybot")?.commits).toBe(1);
+    expect(a.prsMerged).toEqual(["tgnotify#2"]);
+  });
+
+  it("stops paging when a full page has nothing inside or after the range", async () => {
+    const old = Array.from({ length: 100 }, () => ({ type: "WatchEvent", created_at: "2026-12-01T12:00:00Z", repo: { name: "a/b" }, payload: {} }));
+    const f = fakeFetch({ [PERSONAL]: () => json(old) });
+    await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
+    expect(f.calls).toHaveLength(1);
   });
 
   it("pages while every event is still inside the range (max 3 pages)", async () => {
@@ -57,22 +75,22 @@ describe("fetchActivity", () => {
 
 describe("github digest", () => {
   it("AI unavailable → counts line", async () => {
-    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events) }))) as Section[];
-    expect(s).toEqual([{ heading: "🏠 Personal GitHub", lines: ["3 commits in 1 repo · 1 PR opened · 1 PR merged · 1 review · 1 issue · 1 comment"] }]);
+    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events), ...extras }))) as Section[];
+    expect(s).toEqual([{ heading: "🏠 Personal GitHub", lines: ["5 commits in 2 repos · 1 PR opened · 1 PR merged · 1 review · 1 issue · 1 comment"] }]);
   });
 
   it("uses AI lines when available (max 3)", async () => {
-    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events) }, "- Shipped the SDK\nOpened a docs PR\nx\ny"))) as Section[];
+    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events), ...extras }, "- Shipped the SDK\nOpened a docs PR\nx\ny"))) as Section[];
     expect(s[0].lines).toEqual(["Shipped the SDK", "Opened a docs PR", "x"]);
   });
 
   it("a rejected work token warns and personal still renders", async () => {
     await store().set("github", "work_login", "octo-work");
     await store().setSecret("github.work_token", "tok_work");
-    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events), [WORK]: () => json({ message: "Bad credentials" }, 401) }))) as Section[];
+    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events), ...extras, [WORK]: () => json({ message: "Bad credentials" }, 401) }))) as Section[];
     expect(s.map((x) => x.heading)).toEqual(["💼 Work GitHub", "🏠 Personal GitHub"]);
     expect(s[0].lines).toEqual(["⚠️ token rejected — update it in setup"]);
-    expect(s[1].lines[0]).toContain("3 commits");
+    expect(s[1].lines[0]).toContain("5 commits");
   });
 
   it("no events → quiet day, without asking the AI", async () => {

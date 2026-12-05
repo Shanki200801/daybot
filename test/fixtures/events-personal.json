@@ -1,10 +1,11 @@
 [
-  { "type": "PushEvent", "created_at": "2026-12-05T18:40:00Z", "repo": { "name": "octo-personal/daybot" }, "payload": { "ref": "refs/heads/main", "distinct_size": 2 } },
-  { "type": "PushEvent", "created_at": "2026-12-05T18:20:00Z", "repo": { "name": "octo-personal/daybot" }, "payload": { "ref": "refs/heads/main", "distinct_size": 3 } },
-  { "type": "PullRequestEvent", "created_at": "2026-12-05T12:00:00Z", "repo": { "name": "octo-personal/tgnotify" }, "payload": { "action": "closed", "number": 2, "pull_request": { "number": 2, "title": "feat: messaging SDK", "merged": true } } },
-  { "type": "PullRequestEvent", "created_at": "2026-12-05T10:00:00Z", "repo": { "name": "octo-personal/tgnotify" }, "payload": { "action": "opened", "number": 3, "pull_request": { "number": 3, "title": "docs: readme", "merged": false } } },
+  { "type": "PushEvent", "created_at": "2026-12-05T18:40:00Z", "repo": { "name": "octo-personal/daybot" }, "payload": { "ref": "refs/heads/main", "before": "c0", "head": "c1" } },
+  { "type": "PushEvent", "created_at": "2026-12-04T10:00:00Z", "repo": { "name": "octo-personal/old" }, "payload": { "ref": "refs/heads/main", "before": "o0", "head": "o1" } },
+  { "type": "PushEvent", "created_at": "2026-12-05T18:20:00Z", "repo": { "name": "octo-personal/daybot" }, "payload": { "ref": "refs/heads/main", "before": "a0", "head": "a1" } },
+  { "type": "PullRequestEvent", "created_at": "2026-12-05T12:00:00Z", "repo": { "name": "octo-personal/tgnotify" }, "payload": { "action": "merged", "number": 2, "pull_request": { "url": "https://api.github.com/repos/octo-personal/tgnotify/pulls/2", "number": 2 } } },
+  { "type": "PullRequestEvent", "created_at": "2026-12-05T10:00:00Z", "repo": { "name": "octo-personal/tgnotify" }, "payload": { "action": "opened", "number": 3, "pull_request": { "number": 3, "title": "docs: readme" } } },
   { "type": "PullRequestReviewEvent", "created_at": "2026-12-05T09:30:00Z", "repo": { "name": "octo-personal/tgnotify" }, "payload": { "action": "created", "pull_request": { "number": 4, "title": "fix: typo" } } },
   { "type": "IssueCommentEvent", "created_at": "2026-12-05T09:00:00Z", "repo": { "name": "octo-personal/tgnotify" }, "payload": { "action": "created" } },
   { "type": "IssuesEvent", "created_at": "2026-12-05T08:00:00Z", "repo": { "name": "octo-personal/daybot" }, "payload": { "action": "opened", "issue": { "number": 1, "title": "board ideas" } } },
-  { "type": "PushEvent", "created_at": "2026-12-04T10:00:00Z", "repo": { "name": "octo-personal/old" }, "payload": { "ref": "refs/heads/main", "distinct_size": 9 } }
+  { "type": "PushEvent", "created_at": "2026-12-05T07:00:00Z", "repo": { "name": "octo-personal/notes" }, "payload": { "ref": "refs/heads/main", "distinct_size": 2 } }
 ]
