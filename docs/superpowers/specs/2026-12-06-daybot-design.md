@@ -326,3 +326,14 @@ interface Module {
 - The digest runs at **05:45 IST**. LeetCode resets at 00:00 UTC (05:30 IST), so the digest shows today's question.
 - The repo is public from day one: `Shanki200801/daybot`.
 - `OWNER_EMAIL` is the owner's personal Gmail. It is set at deploy time and never committed.
+
+## 13. Spike results (2026-12-06, throwaway Worker `daybot-spike`)
+
+| External | Result | Consequence for the build |
+|---|---|---|
+| LeetCode GraphQL from a Worker | ✅ `activeDailyCodingChallengeQuestion { date link question { title difficulty questionFrontendId } }`. `date` is the UTC date. | As designed. The field is `questionFrontendId`. |
+| Telegram via `tgnotify/telegram` v0.2.0 on Workers | ✅ sendMessage from a Worker | As designed |
+| GitHub activity: `contributionsCollection` | ⚠️ Counts only default-branch commits. Work feature-branch pushes are missing (0 commits shown on an active day). | **Use the Events API instead:** `GET /users/{login}/events` with the account's token. Private org events are included, and pushes are counted on any branch. Filter by owner-local "yesterday". Use `PushEvent` (`payload.distinct_size`), `PullRequestEvent` (opened / closed+merged), `PullRequestReviewEvent`, `IssuesEvent`, `IssueCommentEvent`, `CreateEvent`. Cap is 300 events / 90 days, which is plenty for one day. |
+| GitHub Models | ❓ Unverified. The owner's local network intercepts `models.github.ai` and answers `200 text/plain "OK"` even for a bogus token. | Verify from the Worker with a dedicated `models: read` fine-grained token. The AI fallbacks in §5.2 stay mandatory. |
+| Tokens | Auto-mode refused uploading the broad `gh` CLI tokens (delete_repo, admin:org, work org access) to Cloudflare. | **daybot only ever uses dedicated, narrow tokens**: a personal fine-grained token (Models: read; Contents/Metadata read on all repos) and a work read-only token. `docs/setup-github.md` must say so. |
+| Google OAuth (work Workspace) | Not tested yet. It needs the owner's GCP project and OAuth client. | Still the first thing to verify when the calendar module is built. The iCal fallback stays in v1. |
