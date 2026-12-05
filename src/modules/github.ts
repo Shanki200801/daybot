@@ -14,6 +14,8 @@ export interface Activity {
 
 /** 401/403 from GitHub: the token is wrong, expired or lacks access. */
 export class GitHubAuthError extends Error {}
+/** 403/429 with the rate limit exhausted. */
+export class GitHubRateLimitError extends Error {}
 
 const PER_PAGE = 100;
 const MAX_PAGES = 3;
@@ -36,6 +38,7 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
   };
   const get = async (url: string) => {
     const res = await deps.fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+    if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) throw new GitHubRateLimitError(`github ${login}: rate limited`);
     if (res.status === 401 || res.status === 403) throw new GitHubAuthError(`github ${login}: HTTP ${res.status}`);
     return res;
   };
@@ -176,12 +179,13 @@ export const githubModule: Module = {
       const login = (await ctx.setting("github", `${acc.kind}_login`)).trim();
       if (!login) continue;
       const token = (await ctx.store.getSecret(`github.${acc.kind}_token`)) ?? "";
+      if (!token) { sections.push({ heading: acc.heading, lines: ["add a read-only token in setup to see activity"] }); continue; }
       try {
         const a = await fetchActivity(ctx.deps, login, token, range);
         sections.push({ heading: acc.heading, lines: await summarize(ctx, acc.kind, a) });
       } catch (err) {
         ctx.log(`github ${acc.kind}: ${err instanceof Error ? err.message : String(err)}`);
-        sections.push({ heading: acc.heading, lines: [err instanceof GitHubAuthError ? "⚠️ token rejected — update it in setup" : "⚠️ couldn't reach GitHub"] });
+        sections.push({ heading: acc.heading, lines: [err instanceof GitHubAuthError ? "⚠️ token rejected — update it in setup" : err instanceof GitHubRateLimitError ? "⚠️ GitHub rate limit hit — try /digest later" : "⚠️ couldn't reach GitHub"] });
       }
     }
     return sections.length ? sections : null;

@@ -93,6 +93,20 @@ describe("github digest", () => {
     expect(s[1].lines[0]).toContain("5 commits");
   });
 
+  it("a configured account without a token asks for one and makes no call", async () => {
+    await store().set("github", "work_login", "octo-work");
+    const ctx = await ctxWith({ [PERSONAL]: () => json(events), ...extras });
+    const s = (await githubModule.digest!(ctx)) as Section[];
+    expect(s[0]).toEqual({ heading: "💼 Work GitHub", lines: ["add a read-only token in setup to see activity"] });
+    expect(s[1].lines[0]).toContain("5 commits");
+  });
+
+  it("a 403 rate limit is reported as such, not as a bad token", async () => {
+    const limited = () => new Response(JSON.stringify({ message: "API rate limit exceeded" }), { status: 403, headers: { "content-type": "application/json", "x-ratelimit-remaining": "0" } });
+    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: limited }))) as Section[];
+    expect(s[0].lines).toEqual(["⚠️ GitHub rate limit hit — try /digest later"]);
+  });
+
   it("no events → quiet day, without asking the AI", async () => {
     let asked = false;
     const ctx = await ctxWith({ [PERSONAL]: () => json([]) });
