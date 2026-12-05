@@ -22,12 +22,14 @@ export function icalSources(raw: string): { label: string; url: string }[] {
 }
 
 /** Today's timed, accepted events from every source, merged and sorted. One broken source never hides the others. */
-export async function todayEvents(ctx: Ctx): Promise<{ events: CalEvent[]; warnings: string[] }> {
+export async function todayEvents(ctx: Ctx): Promise<{ events: CalEvent[]; warnings: string[]; sources: number }> {
   const range = localDayRange(ctx.local.date, ctx.tz);
   const all: CalEvent[] = [];
   const warnings: string[] = [];
+  let sources = 0;
 
   for (const conn of await listConnections(ctx)) {
+    sources++;
     if (conn.status === "reconnect") { warnings.push(`⚠️ ${conn.email}: reconnect in setup`); continue; }
     try {
       all.push(...(await googleEvents(ctx, conn, range)));
@@ -37,6 +39,7 @@ export async function todayEvents(ctx: Ctx): Promise<{ events: CalEvent[]; warni
     }
   }
   for (const src of icalSources(await ctx.setting("calendar", "ical_sources"))) {
+    sources++;
     try {
       const res = await ctx.deps.fetch(src.url, { signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -52,8 +55,8 @@ export async function todayEvents(ctx: Ctx): Promise<{ events: CalEvent[]; warni
     .filter((e) => !e.allDay && !e.declined && e.start < range.end && e.end > range.start)
     .sort((a, b) => a.start.getTime() - b.start.getTime() || a.title.localeCompare(b.title))
     .filter((e) => { const k = `${e.start.getTime()}|${e.title.toLowerCase()}`; if (seen.has(k)) return false; seen.add(k); return true; });
-  await ctx.store.kvPut(CACHE_KEY, JSON.stringify({ date: ctx.local.date, events, warnings }), CACHE_TTL, ctx.now);
-  return { events, warnings };
+  await ctx.store.kvPut(CACHE_KEY, JSON.stringify({ date: ctx.local.date, events, warnings, sources }), CACHE_TTL, ctx.now);
+  return { events, warnings, sources };
 }
 
 /** todayEvents, served from a 5-minute cache: the per-minute ping must not hit the APIs every minute. */
@@ -72,9 +75,9 @@ const hm = (ctx: Ctx, d: Date) => localParts(d, ctx.tz).time;
 const joinLabel = (title: string) => `Join ${title.length > 28 ? `${title.slice(0, 27)}…` : title}`;
 
 async function section(ctx: Ctx): Promise<Section> {
-  const { events, warnings } = await todayEvents(ctx);
+  const { events, warnings, sources } = await todayEvents(ctx);
   const lines = events.map((e) => `${hm(ctx, e.start)}–${hm(ctx, e.end)}  ${e.title}  (${e.source})`);
-  if (!lines.length) lines.push("No meetings 🎉");
+  if (!lines.length) lines.push(sources ? "No meetings 🎉" : "no calendars connected — add one in setup");
   lines.push(...warnings);
   const buttons: OutButton[][] = events.filter((e) => e.link && e.end > ctx.now).slice(0, 3).map((e) => [{ label: joinLabel(e.title), url: e.link! }]);
   return buttons.length ? { heading: "📅 Today", lines, buttons } : { heading: "📅 Today", lines };

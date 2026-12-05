@@ -74,7 +74,7 @@ describe("webhook", () => {
   const fakeMods: Module[] = [{
     id: "leetcode", title: "LeetCode", settings: [], enabledByDefault: true,
     commands: [{ name: "lc", description: "Today's LeetCode", run: async (_c, args) => { lcRuns.push(args); } }],
-    actions: { done: async (_c, arg) => { lcRuns.push(`done:${arg}`); } },
+    actions: { done: async (_c, arg) => { lcRuns.push(`done:${arg}`); }, toast: async () => "yay" },
   }];
 
   async function hook(req: Request, t = new FakeTransport(), now = T0) {
@@ -143,6 +143,12 @@ describe("webhook", () => {
     const { t } = await hook(tap("a:leetcode:done:x:y"));
     expect(lcRuns).toEqual(["done:x:y"]);
     expect(t.acks).toHaveLength(1);
+  });
+
+  it("an action's returned text becomes the ack toast", async () => {
+    await link();
+    const { t } = await hook(tap("a:leetcode:toast:1"));
+    expect(t.acks).toEqual(["yay"]);
   });
 
   it("/help lists commands; free text without a capture module gets the placeholder", async () => {

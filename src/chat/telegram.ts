@@ -128,10 +128,11 @@ async function dispatch(ctx: Ctx, inc: Incoming, mods: Module[]): Promise<void> 
   if (inc.kind === "action") {
     const [modId, name, ...rest] = inc.action.split(":");
     const fn = mods.find((m) => m.id === modId)?.actions?.[name ?? ""];
+    let toast: string | void = undefined;
     try {
-      if (fn) await fn(ctx, rest.join(":"), inc);
+      if (fn) toast = await fn(ctx, rest.join(":"), inc);
     } finally {
-      await ctx.transport.ack(inc);
+      await ctx.transport.ack(inc, toast || undefined);
     }
     return;
   }

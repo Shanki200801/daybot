@@ -10,6 +10,7 @@ const e = testEnv();
 const store = () => new Store(e.DB, e.APP_KEY);
 let t: FakeTransport;
 const TAKEN = [[{ label: "Taken ✓", action: "reminders:take:b12" }]];
+const DIGEST_TAKEN = [[{ label: "B12 taken ✓", action: "reminders:take:digest" }]];
 
 /** Local IST time → ctx. */
 const at = (date: string, hhmm: string) => {
@@ -62,8 +63,11 @@ describe("B12 reminder", () => {
 
   it("digest: B12 day with a button; otherwise the next B12 day", async () => {
     const ctx = await at("2026-12-06", "05:45");
-    expect(await rem.digest!(ctx)).toEqual({ heading: "💊 Reminders", lines: ["B12 day today — 4 days since the last one"], buttons: TAKEN });
-    await rem.actions!.take(ctx, "b12", tapInc());
+    expect(await rem.digest!(ctx)).toEqual({ heading: "💊 Reminders", lines: ["B12 day today — 4 days since the last one"], buttons: DIGEST_TAKEN });
+    // Tapping on the digest must not overwrite the digest: no edit, just a toast.
+    const toast = await rem.actions!.take(ctx, "digest", tapInc());
+    expect(t.edits).toEqual([]);
+    expect(toast).toBe("B12 logged ✓ Next B12 day: Thu 10 Dec");
     expect(await rem.digest!(await at("2026-12-06", "06:00"))).toEqual({ heading: "💊 Reminders", lines: ["Next B12 day: Thu 10 Dec (in 4 days)"] });
     await tick("2026-12-06", "09:00");
     expect(t.sent).toEqual([]);

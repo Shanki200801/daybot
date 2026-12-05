@@ -87,10 +87,13 @@ describe("todayEvents + digest", () => {
     expect(sec.buttons.map((r) => r[0].url)).toEqual(["https://meet.google.com/xyz-abcd-efg", "https://zoom.example/j/1", "https://meet.google.com/abc-defg-hij"]);
   });
 
-  it("no events → No meetings", async () => {
+  it("no calendars connected → says so; connected but empty → No meetings", async () => {
     await e.DB.exec("DELETE FROM google_connections; DELETE FROM settings;");
     const s = await calendarModule.digest!(await ctxAt(ist("2026-12-07", "05:45"), {}));
-    expect(s).toEqual({ heading: "📅 Today", lines: ["No meetings 🎉"] });
+    expect(s).toEqual({ heading: "📅 Today", lines: ["no calendars connected — add one in setup"] });
+    await store().set("calendar", "ical_sources", "Personal | https://cal.example.com/personal.ics");
+    const empty = await calendarModule.digest!(await ctxAt(ist("2026-12-06", "05:45"), { [ICS_URL]: () => new Response("BEGIN:VCALENDAR\nEND:VCALENDAR") }));
+    expect(empty).toEqual({ heading: "📅 Today", lines: ["No meetings 🎉"] });
   });
 
   it("invalid_grant: warning line, status reconnect, iCal still shown", async () => {

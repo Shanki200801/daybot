@@ -4,6 +4,8 @@ import { addDays, daysBetween } from "../core/time";
 
 const ACTION = "reminders:take:b12";
 const TAKEN: OutButton[][] = [[{ label: "Taken ✓", action: ACTION }]];
+/** On the digest: tapping must not replace the digest, so it only logs and toasts. */
+const DIGEST_TAKEN: OutButton[][] = [[{ label: "B12 taken ✓", action: "reminders:take:digest" }]];
 const EARLY: OutButton[][] = [[{ label: "I took it today", action: ACTION }]];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -79,15 +81,16 @@ export const remindersModule: Module = {
     },
   }],
   actions: {
-    async take(ctx, _arg, inc) {
+    async take(ctx, arg, inc) {
       const next = await take(ctx);
+      if (arg === "digest") return `B12 logged ✓ Next B12 day: ${pretty(next)}`;
       if (inc.kind === "action") await ctx.transport.edit(inc.ref, { text: `💊 B12 taken ✓ Next B12 day: ${pretty(next)}.`, buttons: [] });
     },
   },
   async digest(ctx) {
     const s = await b12Status(ctx);
     if (s.due) {
-      return { heading: "💊 Reminders", lines: [s.sinceLast === null ? "B12 day today" : `B12 day today — ${plural(s.sinceLast, "day")} since the last one`], buttons: TAKEN };
+      return { heading: "💊 Reminders", lines: [s.sinceLast === null ? "B12 day today" : `B12 day today — ${plural(s.sinceLast, "day")} since the last one`], buttons: DIGEST_TAKEN };
     }
     return { heading: "💊 Reminders", lines: [`Next B12 day: ${pretty(s.next)} (in ${plural(daysBetween(ctx.local.date, s.next), "day")})`] };
   },
