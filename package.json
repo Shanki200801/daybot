@@ -22,7 +22,7 @@
   },
   "homepage": "https://github.com/Shanki200801/daybot#readme",
   "dependencies": {
-    "tgnotify": "github:Shanki200801/tgnotify#v0.2.0"
+    "tgnotify": "https://github.com/Shanki200801/tgnotify/releases/download/v0.2.0/tgnotify-0.2.0.tgz"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.3",
