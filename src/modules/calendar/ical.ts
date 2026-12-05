@@ -10,8 +10,10 @@ interface Stamp { at: Date; allDay: boolean; tz: string; date: string; time: str
 const WEEKDAY: Record<string, number> = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
 const MAX_STEPS = 20000;
 
-function unfold(text: string): string[] {
-  return text.replace(/\r\n/g, "\n").replace(/\n[ \t]/g, "").split("\n");
+function addDaysNum(yyyymmdd: number, n: number): number {
+  const y = Math.floor(yyyymmdd / 10000), m = Math.floor(yyyymmdd / 100) % 100, d = yyyymmdd % 100;
+  const t = new Date(Date.UTC(y, m - 1, d + n));
+  return t.getUTCFullYear() * 10000 + (t.getUTCMonth() + 1) * 100 + t.getUTCDate();
 }
 
 function parseLine(line: string): Prop | null {
@@ -33,9 +35,15 @@ function parseLine(line: string): Prop | null {
 
 const unescape = (v: string) => v.replace(/\\n/gi, " ").replace(/\\([,;\\])/g, "$1").trim();
 
+const tzOk = new Map<string, boolean>();
 function validTz(tz: string | undefined): tz is string {
   if (!tz) return false;
-  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; }
+  let ok = tzOk.get(tz);
+  if (ok === undefined) {
+    try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); ok = true; } catch { ok = false; }
+    tzOk.set(tz, ok);
+  }
+  return ok;
 }
 
 /** One DTSTART/DTEND/EXDATE value → instant plus its wall-clock form in the event's zone. */
@@ -54,10 +62,8 @@ function stamp(value: string, params: Record<string, string>, fallbackTz: string
   const date = `${m[1]}-${m[2]}-${m[3]}`;
   const time = `${m[4]}:${m[5]}:${m[6]}`;
   if (m[7] === "Z") {
-    const at = new Date(`${date}T${time}Z`);
-    // Recur in the owner's zone so a weekly UTC meeting keeps its local weekday.
-    const lp = localParts(at, fallbackTz);
-    return { at, allDay: false, tz: fallbackTz, date: lp.date, time: `${lp.time}:${m[6]}` };
+    // RFC 5545: a UTC-anchored series recurs in UTC.
+    return { at: new Date(`${date}T${time}Z`), allDay: false, tz: "UTC", date, time };
   }
   return { at: zonedToUtc(date, time, tz), allDay: false, tz, date, time };
 }
@@ -82,20 +88,35 @@ interface RawEvent { props: Prop[] }
  * Other frequencies yield only their first instance.
  */
 export function parseIcs(text: string, source: string, range: Range, tz: string, ownerEmail?: string): CalEvent[] {
+  // Cheap window on raw dates: one-off events more than a day away are skipped before any parsing.
+  const lo = +localParts(range.start, tz).date.replace(/-/g, "") , hi = +localParts(new Date(range.end.getTime() - 1), tz).date.replace(/-/g, "");
+  const near = (yyyymmdd: number) => yyyymmdd >= addDaysNum(lo, -2) && yyyymmdd <= addDaysNum(hi, 2);
+
   const raws: RawEvent[] = [];
-  let cur: RawEvent | null = null;
-  let nested = 0;
-  for (const line of unfold(text)) {
-    if (!line) continue;
-    const up = line.toUpperCase();
-    if (up === "BEGIN:VEVENT") { cur = { props: [] }; nested = 0; continue; }
-    if (!cur) continue;
-    if (up === "END:VEVENT") { raws.push(cur); cur = null; continue; }
-    if (up.startsWith("BEGIN:")) { nested++; continue; }
-    if (up.startsWith("END:")) { nested = Math.max(0, nested - 1); continue; }
-    if (nested) continue;
-    const p = parseLine(line);
-    if (p) cur.props.push(p);
+  const body = text.replace(/\r\n/g, "\n").replace(/\n[ \t]/g, "");
+  let pos = 0;
+  for (;;) {
+    const b = body.indexOf("BEGIN:VEVENT", pos);
+    if (b < 0) break;
+    const e = body.indexOf("END:VEVENT", b);
+    if (e < 0) break;
+    pos = e + 10;
+    const block = body.slice(b + 12, e);
+    if (!block.includes("\nRRULE") && !block.includes("\nRECURRENCE-ID")) {
+      const m = /\nDTSTART[^:\n]*:(\d{8})/.exec(block);
+      if (m && !near(+m[1])) continue;
+    }
+    const ev: RawEvent = { props: [] };
+    let nested = 0;
+    for (const line of block.split("\n")) {
+      if (!line) continue;
+      if (line.startsWith("BEGIN:")) { nested++; continue; }
+      if (line.startsWith("END:")) { nested = Math.max(0, nested - 1); continue; }
+      if (nested) continue;
+      const p = parseLine(line);
+      if (p) ev.props.push(p);
+    }
+    raws.push(ev);
   }
 
   const owner = ownerEmail?.trim().toLowerCase();
@@ -106,7 +127,14 @@ export function parseIcs(text: string, source: string, range: Range, tz: string,
 
   for (const r of raws) {
     const get = (n: string) => r.props.find((p) => p.name === n);
-    if ((get("STATUS")?.value ?? "").toUpperCase() === "CANCELLED") continue;
+    const cancelled = (get("STATUS")?.value ?? "").toUpperCase() === "CANCELLED";
+    const rid0 = get("RECURRENCE-ID");
+    if (cancelled) {
+      // A cancelled occurrence still has to remove its instance from the series.
+      const ridStamp = rid0 && stamp(rid0.value, rid0.params, tz);
+      if (ridStamp) overrides.add(`${get("UID")?.value ?? ""}|${ridStamp.at.getTime()}`);
+      continue;
+    }
     const ds = get("DTSTART");
     const start = ds && stamp(ds.value, ds.params, tz);
     if (!start) continue;
@@ -157,7 +185,7 @@ export function parseIcs(text: string, source: string, range: Range, tz: string,
     const days = freq === "WEEKLY" && byday.length ? new Set(byday) : new Set([weekdayOf(s.start.date)]);
     const startDay = dayNum(s.start.date);
     const startWeek = Math.floor((startDay - ((weekdayOf(s.start.date) + 6) % 7)) / 7); // weeks start Monday
-    const endDay = dayNum(lastDate);
+    const endDay = dayNum(lastDate) + 1; // +1: a UTC- or other-zone series can land on the next local day
 
     if (freq !== "DAILY" && freq !== "WEEKLY") {
       const e = new Date(s.start.at.getTime() + s.durMs);

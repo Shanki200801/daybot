@@ -69,6 +69,45 @@ describe("parseIcs", () => {
     expect(parseIcs(ics, "x", day("2026-12-07"), TZ).map((x) => x.link)).toEqual([undefined, undefined]);
   });
 
+  it("a UTC DTSTART expands BYDAY in UTC (RFC 5545), not on the owner's local weekday", () => {
+    const ics = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:w", "DTSTART:20261123T230000Z", "DTEND:20261123T233000Z", "RRULE:FREQ=WEEKLY;BYDAY=MO", "SUMMARY:US sync", "END:VEVENT", "END:VCALENDAR"].join("\n");
+    // Mon 23:00Z = Tue 04:30 IST
+    expect(parseIcs(ics, "x", day("2026-12-07"), TZ)).toEqual([]);
+    expect(parseIcs(ics, "x", day("2026-12-08"), TZ).map((x) => x.start.toISOString())).toEqual(["2026-12-07T23:00:00.000Z"]);
+  });
+
+  it("a cancelled single occurrence of a series is removed", () => {
+    const ics = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:s", "DTSTART;TZID=Asia/Kolkata:20261201T100000", "DTEND;TZID=Asia/Kolkata:20261201T101500", "RRULE:FREQ=DAILY", "SUMMARY:Standup", "END:VEVENT",
+      "BEGIN:VEVENT", "UID:s", "RECURRENCE-ID;TZID=Asia/Kolkata:20261207T100000", "DTSTART;TZID=Asia/Kolkata:20261207T100000", "DTEND;TZID=Asia/Kolkata:20261207T101500", "STATUS:CANCELLED", "SUMMARY:Standup", "END:VEVENT", "END:VCALENDAR"].join("\n");
+    expect(parseIcs(ics, "x", day("2026-12-07"), TZ)).toEqual([]);
+    expect(parseIcs(ics, "x", day("2026-12-08"), TZ)).toHaveLength(1);
+  });
+
+  it("a moved occurrence shows at its new time only", () => {
+    const ics = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:m", "DTSTART;TZID=Asia/Kolkata:20261201T100000", "DTEND;TZID=Asia/Kolkata:20261201T101500", "RRULE:FREQ=DAILY", "SUMMARY:Standup", "END:VEVENT",
+      "BEGIN:VEVENT", "UID:m", "RECURRENCE-ID;TZID=Asia/Kolkata:20261207T100000", "DTSTART;TZID=Asia/Kolkata:20261207T113000", "DTEND;TZID=Asia/Kolkata:20261207T114500", "SUMMARY:Standup (moved)", "END:VEVENT", "END:VCALENDAR"].join("\n");
+    expect(parseIcs(ics, "x", day("2026-12-07"), TZ).map((x) => `${x.title}@${x.start.toISOString()}`)).toEqual(["Standup (moved)@2026-12-07T06:00:00.000Z"]);
+  });
+
+  it("parses a large feed quickly (Workers CPU budget)", () => {
+    const lines = ["BEGIN:VCALENDAR"];
+    for (let i = 0; i < 4000; i++) {
+      const d = new Date(Date.UTC(2020, 0, 1) + i * 86400e3 / 2).toISOString().slice(0, 10).replace(/-/g, "");
+      lines.push("BEGIN:VEVENT", `UID:e${i}`, `DTSTART;TZID=America/New_York:${d}T090000`, `DTEND;TZID=America/New_York:${d}T093000`, `SUMMARY:Event ${i}`, "END:VEVENT");
+    }
+    for (let i = 0; i < 300; i++) {
+      lines.push("BEGIN:VEVENT", `UID:r${i}`, "DTSTART;TZID=Europe/London:20200106T090000", "DTEND;TZID=Europe/London:20200106T093000", "RRULE:FREQ=WEEKLY;BYDAY=MO,WE", `EXDATE;TZID=Europe/London:20200108T090000`, `SUMMARY:Series ${i}`, "END:VEVENT");
+    }
+    lines.push("END:VCALENDAR");
+    const text = lines.join("\r\n");
+    parseIcs(text, "x", day("2026-12-07"), TZ); // warm up
+    const t0 = performance.now();
+    const out = parseIcs(text, "x", day("2026-12-07"), TZ);
+    const ms = performance.now() - t0;
+    expect(out.filter((x) => x.title.startsWith("Series"))).toHaveLength(300);
+    expect(ms).toBeLessThan(60);
+  });
+
   it("handles DAILY with COUNT and UNTIL", () => {
     const ics = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:d", "DTSTART:20261205T030000Z", "DTEND:20261205T033000Z", "RRULE:FREQ=DAILY;COUNT=2", "SUMMARY:Gym", "END:VEVENT",
       "BEGIN:VEVENT", "UID:u", "DTSTART:20261201T040000Z", "DTEND:20261201T043000Z", "RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20261207T000000Z", "SUMMARY:Alt", "END:VEVENT", "END:VCALENDAR"].join("\n");
