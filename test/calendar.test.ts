@@ -63,6 +63,12 @@ describe("parseIcs", () => {
     expect(mon.find((x) => x.title === "Offsite")?.allDay).toBe(true);
   });
 
+  it("only https links become Join links", () => {
+    const ics = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:x", "DTSTART:20261207T050000Z", "DTEND:20261207T053000Z", "SUMMARY:Bad", "URL:javascript:alert(1)", "END:VEVENT",
+      "BEGIN:VEVENT", "UID:y", "DTSTART:20261207T060000Z", "DTEND:20261207T063000Z", "SUMMARY:Rel", "URL:/meet/123", "END:VEVENT", "END:VCALENDAR"].join("\n");
+    expect(parseIcs(ics, "x", day("2026-12-07"), TZ).map((x) => x.link)).toEqual([undefined, undefined]);
+  });
+
   it("handles DAILY with COUNT and UNTIL", () => {
     const ics = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:d", "DTSTART:20261205T030000Z", "DTEND:20261205T033000Z", "RRULE:FREQ=DAILY;COUNT=2", "SUMMARY:Gym", "END:VEVENT",
       "BEGIN:VEVENT", "UID:u", "DTSTART:20261201T040000Z", "DTEND:20261201T043000Z", "RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20261207T000000Z", "SUMMARY:Alt", "END:VEVENT", "END:VCALENDAR"].join("\n");

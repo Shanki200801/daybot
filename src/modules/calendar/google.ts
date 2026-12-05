@@ -1,5 +1,6 @@
 import { GoogleAuthError, refreshAccess } from "../../auth/google";
 import type { Ctx } from "../../core/module";
+import { safeUrl } from "../../core/send";
 import type { CalEvent, Range } from "./types";
 
 const API = "https://www.googleapis.com/calendar/v3";
@@ -58,7 +59,7 @@ export async function googleEvents(ctx: Ctx, conn: { email: string; label: strin
       if (Number.isNaN(start.getTime())) continue;
       const self = (it.attendees ?? []).find((a: any) => a.self);
       const video = (it.conferenceData?.entryPoints ?? []).find((p: any) => p.entryPointType === "video")?.uri;
-      const link = it.hangoutLink ?? video;
+      const link = safeUrl(it.hangoutLink) ?? safeUrl(video);
       out.push({
         id: String(it.id), source: conn.label, title: String(it.summary ?? "(no title)"), start, end, allDay,
         declined: self?.responseStatus === "declined", ...(link ? { link: String(link) } : {}),

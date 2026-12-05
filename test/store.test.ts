@@ -62,4 +62,10 @@ describe("store", () => {
     await s.kvDelete("forever");
     expect(await s.kvGet("forever", t0)).toBeNull();
   });
+
+  it("a secret that can't be decrypted (e.g. after APP_KEY rotation) reads as missing, not a crash", async () => {
+    const env = testEnv();
+    await env.DB.prepare("INSERT OR REPLACE INTO secrets (key, iv, data) VALUES ('stale', 'AAAAAAAAAAAAAAAA', 'AAAAAAAAAAAAAAAAAAAAAAAA')").run();
+    expect(await new Store(env.DB, env.APP_KEY).getSecret("stale")).toBeNull();
+  });
 });

@@ -1,6 +1,7 @@
 import type { OutButton } from "tgnotify/core";
 import { GoogleAuthError } from "../../auth/google";
 import type { Ctx, Module, Section } from "../../core/module";
+import { sendSafe } from "../../core/send";
 import { localDayRange, localParts } from "../../core/time";
 import { esc } from "../../web/html";
 import { googleEvents, listCalendars, listConnections } from "./google";
@@ -94,7 +95,7 @@ async function ping(ctx: Ctx): Promise<void> {
     if (await ctx.store.kvGet(key, ctx.now)) continue;
     await ctx.store.kvPut(key, "1", 86400, ctx.now);
     const left = Math.max(1, Math.round((s - ctx.now.getTime()) / 60_000));
-    await ctx.transport.send({ text: `⏰ in ${left} min: ${e.title}`, ...(e.link ? { buttons: [[{ label: "Join", url: e.link }]] } : {}) });
+    await sendSafe(ctx, { text: `⏰ in ${left} min: ${e.title}`, ...(e.link ? { buttons: [[{ label: "Join", url: e.link }]] } : {}) });
   }
 }
 
@@ -133,7 +134,7 @@ export const calendarModule: Module = {
   digest: section,
   commands: [{
     name: "today", description: "Today's meetings",
-    async run(ctx) { const s = await section(ctx); await ctx.transport.send({ sections: [{ heading: s.heading, lines: s.lines }], buttons: s.buttons }); },
+    async run(ctx) { const s = await section(ctx); await sendSafe(ctx, { sections: [{ heading: s.heading, lines: s.lines }], buttons: s.buttons }); },
   }],
   setupHtml: connectionsHtml,
   async setupAction(ctx, action, form) {

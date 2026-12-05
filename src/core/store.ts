@@ -21,7 +21,14 @@ export class Store {
 
   async getSecret(key: string): Promise<string | null> {
     const r = await this.db.prepare("SELECT iv, data FROM secrets WHERE key = ?").bind(key).first<{ iv: string; data: string }>();
-    return r ? decrypt(this.appKey, r.iv, r.data) : null;
+    if (!r) return null;
+    try {
+      return await decrypt(this.appKey, r.iv, r.data);
+    } catch {
+      // Encrypted under another APP_KEY, or corrupted: treat as missing so the owner re-enters it.
+      console.log(`secret ${key} could not be decrypted; treating it as missing`);
+      return null;
+    }
   }
 
   /** An empty value is ignored, so a blank form field never wipes a saved secret. */

@@ -1,3 +1,4 @@
+import { safeUrl } from "../../core/send";
 import { localParts, zonedToUtc } from "../../core/time";
 import type { CalEvent, Range } from "./types";
 
@@ -116,7 +117,7 @@ export function parseIcs(text: string, source: string, range: Range, tz: string,
     const uid = get("UID")?.value ?? `${source}:${start.at.toISOString()}`;
     const declined = !!owner && r.props.some((p) => p.name === "ATTENDEE" && (p.params.PARTSTAT ?? "").toUpperCase() === "DECLINED"
       && p.value.replace(/^mailto:/i, "").trim().toLowerCase() === owner);
-    const link = get("X-GOOGLE-CONFERENCE")?.value || get("URL")?.value || undefined;
+    const link = safeUrl(get("X-GOOGLE-CONFERENCE")?.value) ?? safeUrl(get("URL")?.value);
     const base = { source, title: unescape(get("SUMMARY")?.value ?? "") || "(no title)", allDay: start.allDay, declined, ...(link ? { link } : {}) };
 
     const rid = get("RECURRENCE-ID");

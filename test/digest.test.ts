@@ -52,6 +52,16 @@ describe("digest", () => {
     expect(t.sent).toHaveLength(0);
   });
 
+  it("if the platform rejects the buttons, the digest still goes out without them", async () => {
+    t.send = async function (msg, chat) {
+      if (msg.buttons?.length) throw new Error("Bad Request: BUTTON_URL_INVALID");
+      return FakeTransport.prototype.send.call(this, msg, chat);
+    };
+    await runDue(await ctxAt(), [digestModule]);
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0].buttons).toBeUndefined();
+  });
+
   it("/digest sends now", async () => {
     await digestModule.commands!.find((c) => c.name === "digest")!.run(await ctxAt("2026-12-06T10:00:00Z"), "");
     expect(t.sent).toHaveLength(1);

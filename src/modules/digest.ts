@@ -1,6 +1,7 @@
 import type { OutButton, OutMessage } from "tgnotify/core";
 import type { Ctx, Module, Section } from "../core/module";
 import { modules as registered } from "../core/registry";
+import { sendSafe } from "../core/send";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -45,7 +46,7 @@ export const digestModule: Module = {
   settings: [{ key: "time", label: "Send at", type: "time", default: "05:45" }],
   schedules: [{ id: "send", at: async (ctx) => (await ctx.setting("digest", "time")) || "05:45" }],
   async runSchedule(ctx, id) {
-    if (id === "send") await ctx.transport.send(await buildDigest(ctx));
+    if (id === "send") await sendSafe(ctx, await buildDigest(ctx));
   },
-  commands: [{ name: "digest", description: "Send the morning digest now", async run(ctx) { await ctx.transport.send(await buildDigest(ctx)); } }],
+  commands: [{ name: "digest", description: "Send the morning digest now", async run(ctx) { await sendSafe(ctx, await buildDigest(ctx)); } }],
 };

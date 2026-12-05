@@ -1,4 +1,5 @@
 import type { Module, Section } from "../core/module";
+import { sendSafe } from "../core/send";
 import type { Deps } from "../env";
 
 const GRAPHQL = "https://leetcode.com/graphql";
@@ -41,7 +42,7 @@ export const leetcodeModule: Module = {
     name: "lc", description: "Today's LeetCode question",
     async run(ctx) {
       const s = await section(ctx.deps);
-      await ctx.transport.send({ sections: [{ heading: s.heading, lines: s.lines }], buttons: s.buttons });
+      await sendSafe(ctx, { sections: [{ heading: s.heading, lines: s.lines }], buttons: s.buttons });
     },
   }],
 };
