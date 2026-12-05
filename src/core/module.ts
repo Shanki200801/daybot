@@ -11,7 +11,7 @@ export type FieldSpec =
   | { key: string; label: string; type: "select"; options: string[]; default?: string; help?: string };
 
 /** at = "HH:MM" local, daily (null = not today); every = minutes. */
-export interface Schedule { id: string; at?: (ctx: Ctx) => string | null; every?: number }
+export interface Schedule { id: string; at?: (ctx: Ctx) => string | null | Promise<string | null>; every?: number }
 
 export interface CommandSpec { name: string; description: string; run: (ctx: Ctx, args: string) => Promise<void> }
 

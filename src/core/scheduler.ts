@@ -21,7 +21,7 @@ export async function runDue(ctx: Ctx, mods: Module[] = registered): Promise<str
         if (s.every && s.every > 0) {
           if (minutes % s.every === 0) slot = `${ctx.local.date} ${ctx.local.time}`;
         } else if (s.at) {
-          const at = s.at(ctx);
+          const at = await s.at(ctx);
           if (at && /^\d{2}:\d{2}$/.test(at) && ctx.local.time >= at) slot = ctx.local.date;
         }
         if (!slot) continue;
