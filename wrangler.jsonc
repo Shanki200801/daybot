@@ -5,7 +5,7 @@
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
   "d1_databases": [
-    { "binding": "DB", "database_name": "daybot", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+    { "binding": "DB", "database_name": "daybot", "database_id": "d01162c0-af49-41c2-ba85-52586f022453", "migrations_dir": "migrations" }
   ],
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true }

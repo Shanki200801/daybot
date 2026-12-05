@@ -1,0 +1,7 @@
+OWNER_EMAIL=you@example.com
+GOOGLE_CLIENT_ID=xxxx.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=xxxx
+# openssl rand -base64 32
+APP_KEY=
+# openssl rand -base64 48
+SESSION_SECRET=

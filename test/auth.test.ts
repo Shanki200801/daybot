@@ -58,6 +58,12 @@ describe("google sign-in", () => {
     expect((await callback("owner@example.com", { state: "a", cookieState: "b" })).status).toBe(400);
   });
 
+  it("without a Google client configured, start explains instead of redirecting", async () => {
+    const res = await handleFetch(new Request("https://daybot.test/auth/google/start"), { ...env, GOOGLE_CLIENT_ID: "" }, testDeps());
+    expect(res.status).toBe(503);
+    expect(await res.text()).toContain("GOOGLE_CLIENT_ID");
+  });
+
   it("/setup without a session redirects to /login", async () => {
     const res = await handleFetch(new Request("https://daybot.test/setup"), env, testDeps());
     expect(res.status).toBe(302);

@@ -23,6 +23,9 @@ export async function handleFetch(req: Request, env: Env, deps: Deps): Promise<R
   }
 
   if (path === "/auth/google/start") {
+    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+      return page("daybot", `<h1>Google sign-in isn't set up yet</h1><p>Set the <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> secrets (see <a href="https://github.com/Shanki200801/daybot/blob/main/docs/setup-google.md">docs/setup-google.md</a>), then try again.</p>`, 503);
+    }
     const calendar = url.searchParams.get("cal") === "1";
     if (calendar) {
       const owner = await requireOwner(req, env, deps);
