@@ -1,3 +1,4 @@
+import { handleTelegramWebhook } from "../chat/telegram";
 import { authUrl, exchangeCode, isOwner, requireOwner, userEmail } from "../auth/google";
 import { clearSessionCookie, cookieValue, makeSessionCookie } from "../auth/session";
 import { randomId, safeEqual } from "../core/crypto";
@@ -13,6 +14,8 @@ export async function handleFetch(req: Request, env: Env, deps: Deps): Promise<R
   const path = url.pathname;
 
   if (path === "/health") return new Response("ok");
+
+  if (path === "/tg/webhook" && req.method === "POST") return handleTelegramWebhook(req, env, deps);
 
   if (path === "/login") {
     return page("daybot: sign in", `<h1>daybot</h1><p><a class="btn" href="/auth/google/start">Sign in with Google</a></p>`);
