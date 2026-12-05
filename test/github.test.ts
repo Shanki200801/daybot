@@ -1,0 +1,90 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { buildCtx } from "../src/core/ctx";
+import type { Ctx, Section } from "../src/core/module";
+import { Store } from "../src/core/store";
+import { localDayRange } from "../src/core/time";
+import { countsLine, fetchActivity, githubModule } from "../src/modules/github";
+import events from "./fixtures/events-personal.json";
+import { FakeTransport, fakeFetch, fixedClock, json, testDeps, testEnv } from "./helpers";
+
+const e = testEnv();
+const store = () => new Store(e.DB, e.APP_KEY);
+const NOW = "2026-12-06T00:15:00Z"; // 05:45 IST
+const PERSONAL = "GET https://api.github.com/users/octo-personal/events";
+const WORK = "GET https://api.github.com/users/octo-work/events";
+const yesterday = localDayRange("2026-12-05", "Asia/Kolkata");
+
+async function ctxWith(routes: Parameters<typeof fakeFetch>[0], ai: string | null = null): Promise<Ctx> {
+  const ctx = await buildCtx(e, testDeps({ fetch: fakeFetch(routes), now: fixedClock(NOW), transport: new FakeTransport() }));
+  return { ...ctx, ai: { complete: async () => ai } };
+}
+
+beforeEach(async () => {
+  await e.DB.exec("DELETE FROM settings; DELETE FROM secrets;");
+  await store().set("github", "personal_login", "octo-personal");
+  await store().setSecret("github.personal_token", "tok_personal");
+});
+
+describe("fetchActivity", () => {
+  it("counts yesterday in IST only, maps PRs/reviews/issues/comments", async () => {
+    const f = fakeFetch({ [PERSONAL]: () => json(events) });
+    const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
+    expect(a.pushes).toEqual([{ repo: "octo-personal/daybot", commits: 3, branch: "main" }]);
+    expect(a.prsMerged).toEqual(["#2 feat: messaging SDK"]);
+    expect(a.prsOpened).toEqual(["#3 docs: readme"]);
+    expect(a.reviews).toEqual(["#4 fix: typo"]);
+    expect(a.issues).toEqual(["#1 board ideas"]);
+    expect(a.comments).toBe(1);
+    expect(a.repos.sort()).toEqual(["octo-personal/daybot", "octo-personal/tgnotify"]);
+    expect(f.calls).toHaveLength(1); // last event is older than the range
+    expect(f.calls[0].headers.get("authorization")).toBe("Bearer tok");
+    expect(f.calls[0].headers.get("user-agent")).toBe("daybot");
+  });
+
+  it("pages while every event is still inside the range (max 3 pages)", async () => {
+    const page = Array.from({ length: 100 }, () => ({ type: "WatchEvent", created_at: "2026-12-05T12:00:00Z", repo: { name: "a/b" }, payload: {} }));
+    const f = fakeFetch({ [PERSONAL]: () => json(page) });
+    await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
+    expect(f.calls.map((c) => new URL(c.url).searchParams.get("page"))).toEqual(["1", "2", "3"]);
+  });
+
+  it("countsLine", () => {
+    expect(countsLine({ pushes: [], prsOpened: [], prsMerged: [], reviews: [], issues: [], comments: 0, repos: [] })).toBe("quiet day");
+    expect(countsLine({ pushes: [{ repo: "a/x", commits: 4, branch: "main" }, { repo: "a/y", commits: 3, branch: "dev" }], prsOpened: [], prsMerged: ["#1 t"], reviews: ["a", "b", "c"], issues: [], comments: 0, repos: ["a/x", "a/y"] }))
+      .toBe("7 commits in 2 repos · 1 PR merged · 3 reviews");
+  });
+});
+
+describe("github digest", () => {
+  it("AI unavailable → counts line", async () => {
+    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events) }))) as Section[];
+    expect(s).toEqual([{ heading: "🏠 Personal GitHub", lines: ["3 commits in 1 repo · 1 PR opened · 1 PR merged · 1 review · 1 issue · 1 comment"] }]);
+  });
+
+  it("uses AI lines when available (max 3)", async () => {
+    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events) }, "- Shipped the SDK\nOpened a docs PR\nx\ny"))) as Section[];
+    expect(s[0].lines).toEqual(["Shipped the SDK", "Opened a docs PR", "x"]);
+  });
+
+  it("a rejected work token warns and personal still renders", async () => {
+    await store().set("github", "work_login", "octo-work");
+    await store().setSecret("github.work_token", "tok_work");
+    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events), [WORK]: () => json({ message: "Bad credentials" }, 401) }))) as Section[];
+    expect(s.map((x) => x.heading)).toEqual(["💼 Work GitHub", "🏠 Personal GitHub"]);
+    expect(s[0].lines).toEqual(["⚠️ token rejected — update it in setup"]);
+    expect(s[1].lines[0]).toContain("3 commits");
+  });
+
+  it("no events → quiet day, without asking the AI", async () => {
+    let asked = false;
+    const ctx = await ctxWith({ [PERSONAL]: () => json([]) });
+    const s = (await githubModule.digest!({ ...ctx, ai: { complete: async () => { asked = true; return "x"; } } })) as Section[];
+    expect(s[0].lines).toEqual(["quiet day"]);
+    expect(asked).toBe(false);
+  });
+
+  it("no accounts configured → null", async () => {
+    await e.DB.exec("DELETE FROM settings;");
+    expect(await githubModule.digest!(await ctxWith({}))).toBeNull();
+  });
+});
