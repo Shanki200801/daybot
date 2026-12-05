@@ -114,7 +114,7 @@ New TypeScript-only subpath exports. Like the existing `login`, they sit outside
 - `Incoming` is one of:
   - `{ kind: "text", text }`
   - `{ kind: "command", name, args }`
-  - `{ kind: "action", actionId, messageRef }`
+  - `{ kind: "action", action, ref, ackId }` (`ref` is a `MessageRef`)
 
   Each also carries `from`, `chat` and `transport`.
 - `Transport` interface:
@@ -125,7 +125,7 @@ New TypeScript-only subpath exports. Like the existing `login`, they sit outside
 
 **`tgnotify/telegram`: Telegram transport, Workers-safe**
 - Renders `OutMessage` to HTML with escaping and the 4000-char split.
-- Uses the `tg:` callback-data scheme with an action id.
+- Uses `a:<action>` callback data (kept separate from the poller's `tg:<nonce>:<idx>`). The constructor throws if the token or webhook secret is missing.
 - Verifies `X-Telegram-Bot-Api-Secret-Token`.
 - Provides `setWebhook` and `setMyCommands` helpers.
 - Retries on 429.
@@ -138,7 +138,7 @@ New TypeScript-only subpath exports. Like the existing `login`, they sit outside
 - Maps slash commands to `command` and `action`.
 
 **`tgnotify/router`: tiny dispatcher**
-- `on.command(name, fn)`, `on.action(prefix, fn)`, `on.text(fn)`.
+- `createRouter().command(name, fn).action(prefix, fn).text(fn).fallback(fn)`, then `handle(inc, ctx)`. As built in tgnotify v0.2.0.
 
 Existing Node, Go and Python code stays as it is.
 
