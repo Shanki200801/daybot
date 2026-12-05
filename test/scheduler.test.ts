@@ -118,6 +118,14 @@ describe("scheduler", () => {
     expect(await ctx.setting("nope", "x")).toBe("");
   });
 
+  it("ctx.deps.fetch has an invocation-wide budget that leaves room for the chat send", async () => {
+    let n = 0;
+    const ctx = await buildCtx(e, testDeps({ fetch: (async () => { n++; return new Response("ok"); }) as unknown as typeof fetch, transport: new FakeTransport() }));
+    for (let i = 0; i < 40; i++) await ctx.deps.fetch("https://x.example/");
+    await expect(ctx.deps.fetch("https://x.example/")).rejects.toThrow(/budget/);
+    expect(n).toBe(40);
+  });
+
   it("registry exposes modules in digest order", () => {
     expect(Array.isArray(modules)).toBe(true);
     expect(moduleById("does-not-exist")).toBeUndefined();

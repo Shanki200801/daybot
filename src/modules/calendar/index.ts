@@ -60,23 +60,25 @@ export async function todayEvents(ctx: Ctx): Promise<{ events: CalEvent[]; warni
   return { events, warnings, sources };
 }
 
-/** todayEvents, served from a 5-minute cache: the per-minute ping must not hit the APIs every minute. */
-async function cachedEvents(ctx: Ctx): Promise<CalEvent[]> {
+/** todayEvents, served from a 5-minute cache: the ping and the digest must not refetch every time. */
+async function cachedToday(ctx: Ctx): Promise<{ events: CalEvent[]; warnings: string[]; sources: number }> {
   const raw = await ctx.store.kvGet(CACHE_KEY, ctx.now);
   if (raw) {
     try {
-      const c = JSON.parse(raw) as { date: string; events: (Omit<CalEvent, "start" | "end"> & { start: string; end: string })[] };
-      if (c.date === ctx.local.date) return c.events.map((e) => ({ ...e, start: new Date(e.start), end: new Date(e.end) }));
+      const c = JSON.parse(raw) as { date: string; warnings?: string[]; sources?: number; events: (Omit<CalEvent, "start" | "end"> & { start: string; end: string })[] };
+      if (c.date === ctx.local.date) {
+        return { events: c.events.map((e) => ({ ...e, start: new Date(e.start), end: new Date(e.end) })), warnings: c.warnings ?? [], sources: c.sources ?? 1 };
+      }
     } catch { /* refetch */ }
   }
-  return (await todayEvents(ctx)).events;
+  return todayEvents(ctx);
 }
 
 const hm = (ctx: Ctx, d: Date) => localParts(d, ctx.tz).time;
 const joinLabel = (title: string) => `Join ${title.length > 28 ? `${title.slice(0, 27)}…` : title}`;
 
 async function section(ctx: Ctx): Promise<Section> {
-  const { events, warnings, sources } = await todayEvents(ctx);
+  const { events, warnings, sources } = await cachedToday(ctx);
   const lines = events.map((e) => `${hm(ctx, e.start)}–${hm(ctx, e.end)}  ${e.title}  (${e.source})`);
   if (!lines.length) lines.push(sources ? "No meetings 🎉" : "no calendars connected — add one in setup");
   lines.push(...warnings);
@@ -88,7 +90,7 @@ async function ping(ctx: Ctx): Promise<void> {
   const n = Number(await ctx.setting("calendar", "ping_minutes"));
   const mins = Number.isFinite(n) && n > 0 ? n : 10;
   const horizon = ctx.now.getTime() + mins * 60_000;
-  for (const e of await cachedEvents(ctx)) {
+  for (const e of (await cachedToday(ctx)).events) {
     const s = e.start.getTime();
     if (s <= ctx.now.getTime() || s > horizon) continue;
     const key = `ping:${e.id}:${e.start.toISOString()}`;

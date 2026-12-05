@@ -151,6 +151,17 @@ describe("todayEvents + digest", () => {
   });
 });
 
+describe("digest reuses the calendar cache", () => {
+  it("a fresh cache means no calendar fetches for the digest", async () => {
+    await e.DB.exec("DELETE FROM google_connections;");
+    await todayEvents(await ctxAt(ist("2026-12-07", "05:44"), okRoutes()));
+    const c = await ctxAt(ist("2026-12-07", "05:45"), okRoutes());
+    const s = (await calendarModule.digest!(c)) as { lines: string[] };
+    expect(s.lines.some((l) => l.includes("Daily standup"))).toBe(true);
+    expect(c.calls).toHaveLength(0);
+  });
+});
+
 describe("ping", () => {
   it("pings once 10 minutes before, and reuses cached events", async () => {
     await e.DB.exec("DELETE FROM google_connections;");

@@ -3,7 +3,7 @@ import { addDays, localDayRange } from "../core/time";
 import type { Deps } from "../env";
 
 export interface Activity {
-  pushes: { repo: string; commits: number; branch: string }[];
+  pushes: { repo: string; pushes: number; branch: string }[];
   prsOpened: string[];
   prsMerged: string[];
   reviews: string[];
@@ -19,15 +19,15 @@ export class GitHubRateLimitError extends Error {}
 
 const PER_PAGE = 100;
 const MAX_PAGES = 3;
-/** Extra lookups per account; Workers' free plan allows 50 subrequests per invocation in total. */
-const MAX_COMPARES = 8;
-const MAX_TITLES = 4;
+/** PR title lookups per account; Workers' free plan allows 50 subrequests per invocation in total. */
+const MAX_TITLES = 3;
 
 interface GhEvent { type: string; created_at: string; repo?: { name?: string }; payload?: any }
 
 /**
  * Yesterday's activity from the Events API. Events arrive unordered, PushEvent no longer carries
- * commit counts (we ask the compare API, within a budget) and PR payloads may lack titles.
+ * commit counts (so we count pushes; the compare API's bodies are too big for the CPU budget)
+ * and PR payloads may lack titles (looked up within a small budget).
  */
 export async function fetchActivity(deps: Deps, login: string, token: string, range: { start: Date; end: Date }): Promise<Activity> {
   const headers = {
@@ -64,7 +64,7 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
 
   const a: Activity = { pushes: [], prsOpened: [], prsMerged: [], reviews: [], issues: [], comments: 0, repos: [] };
   const repos = new Set<string>();
-  let compares = 0, titles = 0;
+  let titles = 0;
   const titleCache = new Map<string, string>();
   const label = async (repo: string, pr: any, n: unknown): Promise<string> => {
     const num = pr?.number ?? n ?? "?";
@@ -85,20 +85,9 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
     const p = ev.payload ?? {};
     switch (ev.type) {
       case "PushEvent": {
-        let commits: number;
-        if (typeof p.distinct_size === "number") commits = p.distinct_size;
-        else if (typeof p.size === "number") commits = p.size;
-        else {
-          commits = 1;
-          if (p.before && p.head && !/^0+$/.test(String(p.before)) && compares < MAX_COMPARES) {
-            compares++;
-            const j = await soft(`https://api.github.com/repos/${repo}/compare/${p.before}...${p.head}`);
-            if (typeof j?.total_commits === "number") commits = j.total_commits;
-          }
-        }
         const branch = String(p.ref ?? "").replace(/^refs\/heads\//, "");
         const hit = a.pushes.find((x) => x.repo === repo && x.branch === branch);
-        if (hit) hit.commits += commits; else a.pushes.push({ repo, commits, branch });
+        if (hit) hit.pushes++; else a.pushes.push({ repo, pushes: 1, branch });
         break;
       }
       case "PullRequestEvent":
@@ -132,14 +121,14 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function isQuiet(a: Activity): boolean {
-  return !a.pushes.some((p) => p.commits > 0) && !a.prsOpened.length && !a.prsMerged.length && !a.reviews.length && !a.issues.length && !a.comments;
+  return !a.pushes.length && !a.prsOpened.length && !a.prsMerged.length && !a.reviews.length && !a.issues.length && !a.comments;
 }
 
 export function countsLine(a: Activity): string {
   if (isQuiet(a)) return "quiet day";
   const parts: string[] = [];
-  const commits = a.pushes.reduce((n, p) => n + p.commits, 0);
-  if (commits) parts.push(`${plural(commits, "commit")} in ${plural(new Set(a.pushes.filter((p) => p.commits).map((p) => p.repo)).size, "repo")}`);
+  const pushes = a.pushes.reduce((n, p) => n + p.pushes, 0);
+  if (pushes) parts.push(`${plural(pushes, "push", "pushes")} to ${plural(new Set(a.pushes.map((p) => p.repo)).size, "repo")}`);
   if (a.prsOpened.length) parts.push(`${plural(a.prsOpened.length, "PR")} opened`);
   if (a.prsMerged.length) parts.push(`${plural(a.prsMerged.length, "PR")} merged`);
   if (a.reviews.length) parts.push(plural(a.reviews.length, "review"));

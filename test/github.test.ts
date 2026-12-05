@@ -33,7 +33,8 @@ describe("fetchActivity", () => {
   it("counts yesterday in IST only, maps PRs/reviews/issues/comments", async () => {
     const f = fakeFetch({ [PERSONAL]: () => json(events), ...extras });
     const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
-    expect(a.pushes).toEqual([{ repo: "octo-personal/notes", commits: 2, branch: "main" }, { repo: "octo-personal/daybot", commits: 3, branch: "main" }]);
+    expect(a.pushes).toEqual([{ repo: "octo-personal/notes", pushes: 1, branch: "main" }, { repo: "octo-personal/daybot", pushes: 1, branch: "main" }]);
+    expect(f.calls.some((c) => c.url.includes("/compare/"))).toBe(false); // compare bodies are huge; not used
     expect(a.prsMerged).toEqual(["tgnotify#2 feat: messaging SDK"]);
     expect(a.prsOpened).toEqual(["tgnotify#3 docs: readme"]);
     expect(a.reviews).toEqual(["tgnotify#4 fix: typo"]);
@@ -45,10 +46,9 @@ describe("fetchActivity", () => {
     expect(f.calls[0].headers.get("user-agent")).toBe("daybot");
   });
 
-  it("a push whose commit count can't be fetched counts as 1; PR title lookup failure keeps the number", async () => {
-    const f = fakeFetch({ [PERSONAL]: () => json(events) , "GET https://api.github.com/repos/octo-personal/daybot/compare/a0...a1": () => json({}, 404), "GET https://api.github.com/repos/octo-personal/tgnotify/pulls/2": () => json({}, 404) });
+  it("a PR title lookup failure keeps the number", async () => {
+    const f = fakeFetch({ [PERSONAL]: () => json(events), "GET https://api.github.com/repos/octo-personal/tgnotify/pulls/2": () => json({}, 404) });
     const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
-    expect(a.pushes.find((p) => p.repo === "octo-personal/daybot")?.commits).toBe(1);
     expect(a.prsMerged).toEqual(["tgnotify#2"]);
   });
 
@@ -68,15 +68,15 @@ describe("fetchActivity", () => {
 
   it("countsLine", () => {
     expect(countsLine({ pushes: [], prsOpened: [], prsMerged: [], reviews: [], issues: [], comments: 0, repos: [] })).toBe("quiet day");
-    expect(countsLine({ pushes: [{ repo: "a/x", commits: 4, branch: "main" }, { repo: "a/y", commits: 3, branch: "dev" }], prsOpened: [], prsMerged: ["#1 t"], reviews: ["a", "b", "c"], issues: [], comments: 0, repos: ["a/x", "a/y"] }))
-      .toBe("7 commits in 2 repos · 1 PR merged · 3 reviews");
+    expect(countsLine({ pushes: [{ repo: "a/x", pushes: 4, branch: "main" }, { repo: "a/y", pushes: 3, branch: "dev" }], prsOpened: [], prsMerged: ["#1 t"], reviews: ["a", "b", "c"], issues: [], comments: 0, repos: ["a/x", "a/y"] }))
+      .toBe("7 pushes to 2 repos · 1 PR merged · 3 reviews");
   });
 });
 
 describe("github digest", () => {
   it("AI unavailable → counts line", async () => {
     const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events), ...extras }))) as Section[];
-    expect(s).toEqual([{ heading: "🏠 Personal GitHub", lines: ["5 commits in 2 repos · 1 PR opened · 1 PR merged · 1 review · 1 issue · 1 comment"] }]);
+    expect(s).toEqual([{ heading: "🏠 Personal GitHub", lines: ["2 pushes to 2 repos · 1 PR opened · 1 PR merged · 1 review · 1 issue · 1 comment"] }]);
   });
 
   it("uses AI lines when available (max 3)", async () => {
@@ -90,7 +90,7 @@ describe("github digest", () => {
     const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events), ...extras, [WORK]: () => json({ message: "Bad credentials" }, 401) }))) as Section[];
     expect(s.map((x) => x.heading)).toEqual(["💼 Work GitHub", "🏠 Personal GitHub"]);
     expect(s[0].lines).toEqual(["⚠️ token rejected — update it in setup"]);
-    expect(s[1].lines[0]).toContain("5 commits");
+    expect(s[1].lines[0]).toContain("2 pushes");
   });
 
   it("a configured account without a token asks for one and makes no call", async () => {
@@ -98,7 +98,7 @@ describe("github digest", () => {
     const ctx = await ctxWith({ [PERSONAL]: () => json(events), ...extras });
     const s = (await githubModule.digest!(ctx)) as Section[];
     expect(s[0]).toEqual({ heading: "💼 Work GitHub", lines: ["add a read-only token in setup to see activity"] });
-    expect(s[1].lines[0]).toContain("5 commits");
+    expect(s[1].lines[0]).toContain("2 pushes");
   });
 
   it("a 403 rate limit is reported as such, not as a bad token", async () => {
