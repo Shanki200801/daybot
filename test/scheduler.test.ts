@@ -68,6 +68,40 @@ describe("scheduler", () => {
     expect(ran).toContain("good:s:2026-12-06 05:45");
   });
 
+  it("a failed daily run is retried next minute, at most 3 attempts", async () => {
+    let calls = 0;
+    const flaky: Module = { id: "flaky", title: "flaky", settings: [], enabledByDefault: true,
+      schedules: [{ id: "s", at: () => "05:45" }], async runSchedule() { calls++; throw new Error("telegram 502"); } };
+    for (const m of ["15", "16", "17", "18", "19"]) await runDue(await ctxAt(`2026-12-06T00:${m}:00Z`), [flaky]);
+    expect(calls).toBe(3);
+  });
+
+  it("a failed run that later succeeds is not run again", async () => {
+    let calls = 0;
+    const once: Module = { id: "once", title: "once", settings: [], enabledByDefault: true,
+      schedules: [{ id: "s", at: () => "05:45" }], async runSchedule() { calls++; if (calls === 1) throw new Error("blip"); } };
+    for (const m of ["15", "16", "17", "18"]) await runDue(await ctxAt(`2026-12-06T00:${m}:00Z`), [once]);
+    expect(calls).toBe(2);
+  });
+
+  it("a claim left running by a killed invocation is taken over after 5 minutes", async () => {
+    const { m, runs } = counter("killed", { at: "05:45" });
+    await e.DB.prepare("INSERT INTO schedule_runs (module, schedule, slot, at, done, attempts) VALUES ('killed', 's', '2026-12-06', ?, 0, 1)")
+      .bind(new Date("2026-12-06T00:15:00Z").getTime()).run();
+    await runDue(await ctxAt("2026-12-06T00:18:00Z"), [m]);
+    expect(runs).toEqual([]);
+    await runDue(await ctxAt("2026-12-06T00:21:00Z"), [m]);
+    expect(runs).toEqual(["2026-12-06 05:51"]);
+  });
+
+  it("daily schedules run before per-minute ones", async () => {
+    const order: string[] = [];
+    const tick: Module = { id: "tick", title: "t", settings: [], enabledByDefault: true, schedules: [{ id: "p", every: 1 }], async runSchedule() { order.push("every"); } };
+    const daily: Module = { id: "daily2", title: "d", settings: [], enabledByDefault: true, schedules: [{ id: "s", at: () => "05:45" }], async runSchedule() { order.push("at"); } };
+    await runDue(await ctxAt("2026-12-06T00:15:00Z"), [tick, daily]);
+    expect(order).toEqual(["at", "every"]);
+  });
+
   it("disabled modules never run", async () => {
     const off = counter("off", { every: 1 }, { enabledByDefault: false });
     const toggled = counter("toggled", { every: 1 });
