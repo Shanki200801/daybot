@@ -1,4 +1,4 @@
-import { nullAi } from "../ai/models";
+import { DEFAULT_MODEL, makeAi, nullAi } from "../ai/models";
 import { transportFor } from "../chat/telegram";
 import type { Deps, Env } from "../env";
 import { redact } from "./crypto";
@@ -35,6 +35,11 @@ export async function buildCtx(env: Env, deps: Deps): Promise<Ctx> {
     return spec && "default" in spec && spec.default !== undefined ? spec.default : "";
   };
 
+  const log = (msg: string) => console.log(redact(msg, seen));
+  const aiOn = (await store.get("ai", "enabled")) !== "off";
+  const aiToken = aiOn ? ((await store.getSecret("ai.token")) ?? (await store.getSecret("github.personal_token"))) : null;
+  const ai = aiOn ? makeAi(deps, aiToken, (await store.get("ai", "model")) || DEFAULT_MODEL, log) : nullAi;
+
   return {
     env, deps, store, tz, now, local: { date, time }, transport, setting,
     async enabled(moduleId) {
@@ -43,7 +48,7 @@ export async function buildCtx(env: Env, deps: Deps): Promise<Ctx> {
       if (v === "off") return false;
       return moduleById(moduleId)?.enabledByDefault ?? true;
     },
-    ai: nullAi,
-    log(msg) { console.log(redact(msg, seen)); },
+    ai,
+    log,
   };
 }
