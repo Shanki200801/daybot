@@ -107,6 +107,12 @@ describe("github digest", () => {
     expect(s[0].lines).toEqual(["⚠️ GitHub rate limit hit — try /digest later"]);
   });
 
+  it("a secondary rate limit (403 + retry-after) is not reported as a bad token", async () => {
+    const limited = () => new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit" }), { status: 403, headers: { "content-type": "application/json", "retry-after": "60" } });
+    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: limited }))) as Section[];
+    expect(s[0].lines).toEqual(["⚠️ GitHub rate limit hit — try /digest later"]);
+  });
+
   it("no events → quiet day, without asking the AI", async () => {
     let asked = false;
     const ctx = await ctxWith({ [PERSONAL]: () => json([]) });

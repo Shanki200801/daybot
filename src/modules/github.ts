@@ -38,7 +38,7 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
   };
   const get = async (url: string) => {
     const res = await deps.fetch(url, { headers, signal: AbortSignal.timeout(8000) });
-    if (res.status === 429 || (res.status === 403 && res.headers.get("x-ratelimit-remaining") === "0")) throw new GitHubRateLimitError(`github ${login}: rate limited`);
+    if (res.status === 429 || (res.status === 403 && (res.headers.get("x-ratelimit-remaining") === "0" || res.headers.has("retry-after")))) throw new GitHubRateLimitError(`github ${login}: rate limited`);
     if (res.status === 401 || res.status === 403) throw new GitHubAuthError(`github ${login}: HTTP ${res.status}`);
     return res;
   };
