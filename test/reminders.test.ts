@@ -9,6 +9,7 @@ import { FakeTransport, fixedClock, testDeps, testEnv } from "./helpers";
 const e = testEnv();
 const store = () => new Store(e.DB, e.APP_KEY);
 let t: FakeTransport;
+const TAKEN = [[{ label: "Taken ✓", action: "reminders:take:b12" }]];
 
 /** Local IST time → ctx. */
 const at = (date: string, hhmm: string) => {
@@ -28,55 +29,61 @@ beforeEach(async () => {
 });
 
 describe("B12 reminder", () => {
-  it("not due on day 3, due on day 4 with a Taken button, nag at 20:00, tap marks taken", async () => {
+  it("tells you when it's a B12 day, nags at 20:00, tap marks taken", async () => {
     await tick("2026-12-05", "09:00");
     expect(t.sent).toEqual([]);
 
     await tick("2026-12-06", "09:00");
     expect(t.sent).toHaveLength(1);
-    expect(t.sent[0].text).toContain("B12 due");
-    expect(t.sent[0].buttons).toEqual([[{ label: "Taken ✓", action: "reminders:take:b12" }]]);
+    expect(t.sent[0].text).toBe("💊 It's a B12 day! It's been 4 days since your last one.");
+    expect(t.sent[0].buttons).toEqual(TAKEN);
 
     await tick("2026-12-06", "20:00");
     expect(t.sent).toHaveLength(2);
-    expect(t.sent[1].text).toContain("Still due");
+    expect(t.sent[1].text).toContain("still a B12 day");
 
     await rem.actions!.take(await at("2026-12-06", "20:05"), "b12", tapInc(2));
     expect(await store().get("reminders", "b12_last_taken")).toBe("2026-12-06");
-    expect(t.edits).toHaveLength(1);
-    expect(t.edits[0].msg.text).toContain("taken");
+    expect(t.edits[0].msg.text).toBe("💊 B12 taken ✓ Next B12 day: Thu 10 Dec.");
     expect(t.edits[0].msg.buttons ?? []).toEqual([]);
 
     await tick("2026-12-07", "09:00");
     expect(t.sent).toHaveLength(2);
   });
 
-  it("keeps reminding daily until taken", async () => {
+  it("keeps reminding daily until taken, counting the days", async () => {
     await tick("2026-12-06", "09:00");
     await tick("2026-12-07", "09:00");
-    expect(t.sent.map((m) => m.text)).toEqual([expect.stringContaining("B12 due"), expect.stringContaining("B12 due")]);
+    expect(t.sent.map((m) => m.text)).toEqual([
+      "💊 It's a B12 day! It's been 4 days since your last one.",
+      "💊 It's a B12 day! It's been 5 days since your last one.",
+    ]);
   });
 
-  it("digest shows it when due; taking it from the digest skips the 09:00 message", async () => {
+  it("digest: B12 day with a button; otherwise the next B12 day", async () => {
     const ctx = await at("2026-12-06", "05:45");
-    const sec = await rem.digest!(ctx);
-    expect(sec).toEqual({ heading: "💊 Reminders", lines: ["B12 due today"], buttons: [[{ label: "Taken ✓", action: "reminders:take:b12" }]] });
+    expect(await rem.digest!(ctx)).toEqual({ heading: "💊 Reminders", lines: ["B12 day today — 4 days since the last one"], buttons: TAKEN });
     await rem.actions!.take(ctx, "b12", tapInc());
-    expect(await rem.digest!(await at("2026-12-06", "06:00"))).toBeNull();
+    expect(await rem.digest!(await at("2026-12-06", "06:00"))).toEqual({ heading: "💊 Reminders", lines: ["Next B12 day: Thu 10 Dec (in 4 days)"] });
     await tick("2026-12-06", "09:00");
     expect(t.sent).toEqual([]);
   });
 
-  it("/b12 logs it", async () => {
-    await rem.commands!.find((c) => c.name === "b12")!.run(await at("2026-12-06", "10:00"), "");
-    expect(await store().get("reminders", "b12_last_taken")).toBe("2026-12-06");
-    expect(t.sent[0].text).toContain("Logged B12");
+  it("/b12 shows the status with a button; logging is the button", async () => {
+    const cmd = rem.commands!.find((c) => c.name === "b12")!;
+    await cmd.run(await at("2026-12-04", "10:00"), "");
+    expect(t.sent[0].text).toBe("💊 Next B12 day: Sun 6 Dec (in 2 days). Last taken Wed 2 Dec.");
+    expect(t.sent[0].buttons).toEqual([[{ label: "I took it today", action: "reminders:take:b12" }]]);
+    await cmd.run(await at("2026-12-06", "10:00"), "");
+    expect(t.sent[1].text).toBe("💊 It's a B12 day! It's been 4 days since your last one.");
+    expect(t.sent[1].buttons).toEqual(TAKEN);
+    expect(await store().get("reminders", "b12_last_taken")).toBe("2026-12-02");
   });
 
-  it("first run with no last_taken starts the cycle today", async () => {
+  it("with no record yet, today is a B12 day", async () => {
     await e.DB.exec("DELETE FROM settings;");
     await tick("2026-12-06", "09:00");
-    expect(t.sent).toEqual([]);
-    expect(await store().get("reminders", "b12_last_taken")).toBe("2026-12-06");
+    expect(t.sent[0].text).toBe("💊 It's a B12 day! Take it and tap Taken ✓ so I can keep count.");
+    expect(t.sent[0].buttons).toEqual(TAKEN);
   });
 });
