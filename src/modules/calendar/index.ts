@@ -1,0 +1,151 @@
+import type { OutButton } from "tgnotify/core";
+import { GoogleAuthError } from "../../auth/google";
+import type { Ctx, Module, Section } from "../../core/module";
+import { localDayRange, localParts } from "../../core/time";
+import { esc } from "../../web/html";
+import { googleEvents, listCalendars, listConnections } from "./google";
+import { parseIcs } from "./ical";
+import type { CalEvent } from "./types";
+
+export type { CalEvent } from "./types";
+
+const CACHE_KEY = "cal:today";
+const CACHE_TTL = 300;
+
+export function icalSources(raw: string): { label: string; url: string }[] {
+  return raw.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+    const i = l.indexOf("|");
+    const label = i >= 0 ? l.slice(0, i).trim() : "Calendar";
+    const url = (i >= 0 ? l.slice(i + 1) : l).trim().replace(/^webcal:\/\//i, "https://");
+    return { label: label || "Calendar", url };
+  }).filter((s) => /^https?:\/\//i.test(s.url));
+}
+
+/** Today's timed, accepted events from every source, merged and sorted. One broken source never hides the others. */
+export async function todayEvents(ctx: Ctx): Promise<{ events: CalEvent[]; warnings: string[] }> {
+  const range = localDayRange(ctx.local.date, ctx.tz);
+  const all: CalEvent[] = [];
+  const warnings: string[] = [];
+
+  for (const conn of await listConnections(ctx)) {
+    if (conn.status === "reconnect") { warnings.push(`⚠️ ${conn.email}: reconnect in setup`); continue; }
+    try {
+      all.push(...(await googleEvents(ctx, conn, range)));
+    } catch (err) {
+      ctx.log(`calendar ${conn.email}: ${err instanceof Error ? err.message : String(err)}`);
+      warnings.push(err instanceof GoogleAuthError ? `⚠️ ${conn.email}: reconnect in setup` : `⚠️ ${conn.email}: couldn't load calendar`);
+    }
+  }
+  for (const src of icalSources(await ctx.setting("calendar", "ical_sources"))) {
+    try {
+      const res = await ctx.deps.fetch(src.url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      all.push(...parseIcs(await res.text(), src.label, range, ctx.tz, ctx.env.OWNER_EMAIL));
+    } catch (err) {
+      ctx.log(`calendar ical ${src.label}: ${err instanceof Error ? err.message : String(err)}`);
+      warnings.push(`⚠️ ${src.label}: couldn't load calendar feed`);
+    }
+  }
+
+  const seen = new Set<string>();
+  const events = all
+    .filter((e) => !e.allDay && !e.declined && e.start < range.end && e.end > range.start)
+    .sort((a, b) => a.start.getTime() - b.start.getTime() || a.title.localeCompare(b.title))
+    .filter((e) => { const k = `${e.start.getTime()}|${e.title.toLowerCase()}`; if (seen.has(k)) return false; seen.add(k); return true; });
+  await ctx.store.kvPut(CACHE_KEY, JSON.stringify({ date: ctx.local.date, events, warnings }), CACHE_TTL, ctx.now);
+  return { events, warnings };
+}
+
+/** todayEvents, served from a 5-minute cache: the per-minute ping must not hit the APIs every minute. */
+async function cachedEvents(ctx: Ctx): Promise<CalEvent[]> {
+  const raw = await ctx.store.kvGet(CACHE_KEY, ctx.now);
+  if (raw) {
+    try {
+      const c = JSON.parse(raw) as { date: string; events: (Omit<CalEvent, "start" | "end"> & { start: string; end: string })[] };
+      if (c.date === ctx.local.date) return c.events.map((e) => ({ ...e, start: new Date(e.start), end: new Date(e.end) }));
+    } catch { /* refetch */ }
+  }
+  return (await todayEvents(ctx)).events;
+}
+
+const hm = (ctx: Ctx, d: Date) => localParts(d, ctx.tz).time;
+const joinLabel = (title: string) => `Join ${title.length > 28 ? `${title.slice(0, 27)}…` : title}`;
+
+async function section(ctx: Ctx): Promise<Section> {
+  const { events, warnings } = await todayEvents(ctx);
+  const lines = events.map((e) => `${hm(ctx, e.start)}–${hm(ctx, e.end)}  ${e.title}  (${e.source})`);
+  if (!lines.length) lines.push("No meetings 🎉");
+  lines.push(...warnings);
+  const buttons: OutButton[][] = events.filter((e) => e.link && e.end > ctx.now).slice(0, 3).map((e) => [{ label: joinLabel(e.title), url: e.link! }]);
+  return buttons.length ? { heading: "📅 Today", lines, buttons } : { heading: "📅 Today", lines };
+}
+
+async function ping(ctx: Ctx): Promise<void> {
+  const n = Number(await ctx.setting("calendar", "ping_minutes"));
+  const mins = Number.isFinite(n) && n > 0 ? n : 10;
+  const horizon = ctx.now.getTime() + mins * 60_000;
+  for (const e of await cachedEvents(ctx)) {
+    const s = e.start.getTime();
+    if (s <= ctx.now.getTime() || s > horizon) continue;
+    const key = `ping:${e.id}:${e.start.toISOString()}`;
+    if (await ctx.store.kvGet(key, ctx.now)) continue;
+    await ctx.store.kvPut(key, "1", 86400, ctx.now);
+    const left = Math.max(1, Math.round((s - ctx.now.getTime()) / 60_000));
+    await ctx.transport.send({ text: `⏰ in ${left} min: ${e.title}`, ...(e.link ? { buttons: [[{ label: "Join", url: e.link }]] } : {}) });
+  }
+}
+
+async function connectionsHtml(ctx: Ctx, hidden: string): Promise<string> {
+  const rows: string[] = [];
+  for (const c of await listConnections(ctx)) {
+    let cals = "";
+    if (c.status === "ok") {
+      try {
+        const list = await listCalendars(ctx, c.email);
+        cals = list.map((x) => `<label class="inline"><input type="checkbox" name="calendars" value="${esc(x.id)}" ${c.calendars.includes(x.id) || (x.id === c.email && c.calendars.includes("primary")) ? "checked" : ""}> ${esc(x.summary)}</label>`).join("");
+      } catch {
+        cals = `<p class="muted">Couldn't list calendars right now.</p>`;
+      }
+    }
+    const status = c.status === "ok" ? `<span class="ok">connected</span>` : `<span class="err">needs reconnecting</span> · <a href="/auth/google/start?cal=1&hint=${encodeURIComponent(c.email)}">Reconnect</a>`;
+    rows.push(`<form method="post" class="card">${hidden}<input type="hidden" name="action" value="calendar:save"><input type="hidden" name="email" value="${esc(c.email)}">
+      <p><strong>${esc(c.email)}</strong> — ${status}</p>
+      <label>Label <input type="text" name="label" value="${esc(c.label)}"></label>${cals}
+      <button class="primary">Save</button> <button name="remove" value="1">Disconnect</button></form>`);
+  }
+  return `<h3>Google calendars</h3>${rows.join("")}<p><a class="btn" href="/auth/google/start?cal=1">Connect a Google account</a></p>
+    <p class="muted">Connect any Google account (work or personal). If your work account blocks third-party apps, paste its secret iCal link above instead.</p>`;
+}
+
+export const calendarModule: Module = {
+  id: "calendar",
+  title: "Calendar",
+  enabledByDefault: true,
+  settings: [
+    { key: "ical_sources", label: "iCal feeds", type: "textarea", help: "One per line: Label | https://…/basic.ics (Google: Settings → calendar → Secret address in iCal format)" },
+    { key: "ping_minutes", label: "Ping before meetings (minutes)", type: "number", default: "10" },
+  ],
+  schedules: [{ id: "ping", every: 1 }],
+  async runSchedule(ctx, id) { if (id === "ping") await ping(ctx); },
+  digest: section,
+  commands: [{
+    name: "today", description: "Today's meetings",
+    async run(ctx) { const s = await section(ctx); await ctx.transport.send({ sections: [{ heading: s.heading, lines: s.lines }], buttons: s.buttons }); },
+  }],
+  setupHtml: connectionsHtml,
+  async setupAction(ctx, action, form) {
+    if (action !== "save") return "Unknown calendar action.";
+    const email = String(form.get("email") ?? "").toLowerCase();
+    if (!email) return "Missing account.";
+    if (form.get("remove")) {
+      await ctx.env.DB.prepare("DELETE FROM google_connections WHERE email = ?").bind(email).run();
+      await ctx.store.deleteSecret(`google.refresh.${email}`);
+      return null;
+    }
+    const label = String(form.get("label") ?? "").trim() || email.split("@")[1] || email;
+    const calendars = form.getAll("calendars").map(String).filter(Boolean);
+    await ctx.env.DB.prepare("UPDATE google_connections SET label = ?, calendars = ? WHERE email = ?")
+      .bind(label, JSON.stringify(calendars.length ? calendars : ["primary"]), email).run();
+    return null;
+  },
+};

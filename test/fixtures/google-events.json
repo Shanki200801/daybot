@@ -1,0 +1,12 @@
+{
+  "items": [
+    { "id": "g1", "status": "confirmed", "summary": "1:1 with lead", "start": { "dateTime": "2026-12-07T09:00:00+05:30" }, "end": { "dateTime": "2026-12-07T09:30:00+05:30" },
+      "hangoutLink": "https://meet.google.com/xyz-abcd-efg", "attendees": [{ "email": "me@work.example", "self": true, "responseStatus": "accepted" }] },
+    { "id": "g2", "status": "confirmed", "summary": "Skipped sync", "start": { "dateTime": "2026-12-07T14:00:00+05:30" }, "end": { "dateTime": "2026-12-07T14:30:00+05:30" },
+      "attendees": [{ "email": "me@work.example", "self": true, "responseStatus": "declined" }] },
+    { "id": "g3", "status": "confirmed", "summary": "Holiday", "start": { "date": "2026-12-07" }, "end": { "date": "2026-12-08" } },
+    { "id": "g4", "status": "cancelled", "summary": "Gone", "start": { "dateTime": "2026-12-07T16:00:00+05:30" }, "end": { "dateTime": "2026-12-07T16:30:00+05:30" } },
+    { "id": "g5", "status": "confirmed", "summary": "Vendor call", "start": { "dateTime": "2026-12-07T11:00:00+05:30" }, "end": { "dateTime": "2026-12-07T11:30:00+05:30" },
+      "conferenceData": { "entryPoints": [{ "entryPointType": "phone", "uri": "tel:+1" }, { "entryPointType": "video", "uri": "https://zoom.example/j/1" }] } }
+  ]
+}

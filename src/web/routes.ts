@@ -23,8 +23,14 @@ export async function handleFetch(req: Request, env: Env, deps: Deps): Promise<R
   }
 
   if (path === "/auth/google/start") {
-    const state = randomId();
-    return redirect(authUrl(env, `${url.origin}/auth/google/callback`, state, { calendar: false }), [stateCookie(state, 600)]);
+    const calendar = url.searchParams.get("cal") === "1";
+    if (calendar) {
+      const owner = await requireOwner(req, env, deps);
+      if (owner instanceof Response) return owner;
+    }
+    const state = calendar ? `cal:${randomId()}` : randomId();
+    const loginHint = url.searchParams.get("hint") ?? undefined;
+    return redirect(authUrl(env, `${url.origin}/auth/google/callback`, state, { calendar, loginHint }), [stateCookie(state, 600)]);
   }
 
   if (path === "/auth/google/callback") return callback(req, url, env, deps);
@@ -51,6 +57,8 @@ async function callback(req: Request, url: URL, env: Env, deps: Deps): Promise<R
   if (!code) return page("daybot", "<p>Sign-in was cancelled. <a href=\"/login\">Try again</a>.</p>", 400);
 
   const redirectUri = `${url.origin}/auth/google/callback`;
+  if (state.startsWith("cal:")) return calendarCallback(req, env, deps, code, redirectUri);
+
   const tok = await exchangeCode(env, deps, code, redirectUri);
   const who = await userEmail(deps, tok.access_token);
   if (!who.verified || !isOwner(env, who.email)) {
@@ -60,4 +68,21 @@ async function callback(req: Request, url: URL, env: Env, deps: Deps): Promise<R
   const store = new Store(env.DB, env.APP_KEY);
   if (!(await store.get("core", "public_url"))) await store.set("core", "public_url", url.origin);
   return redirect("/setup", [await makeSessionCookie(env.SESSION_SECRET, who.email, deps.now()), stateCookie("", 0)]);
+}
+
+/** Connecting a calendar: any Google account, but only while the owner is signed in. */
+async function calendarCallback(req: Request, env: Env, deps: Deps, code: string, redirectUri: string): Promise<Response> {
+  const owner = await requireOwner(req, env, deps);
+  if (owner instanceof Response) return owner;
+  const tok = await exchangeCode(env, deps, code, redirectUri);
+  if (!tok.refresh_token) return page("daybot", "<p>Google didn't grant offline access. <a href=\"/setup\">Back to setup</a> and try connecting again.</p>", 400);
+  const who = await userEmail(deps, tok.access_token);
+  const email = who.email.trim().toLowerCase();
+  const store = new Store(env.DB, env.APP_KEY);
+  await store.setSecret(`google.refresh.${email}`, tok.refresh_token);
+  await env.DB.prepare(`INSERT INTO google_connections (email, label, calendars, status) VALUES (?, ?, '["primary"]', 'ok')
+    ON CONFLICT(email) DO UPDATE SET status = 'ok'`).bind(email, email.split("@")[1] ?? email).run();
+  const h = new Headers({ location: "/setup?saved=calendar" });
+  h.append("set-cookie", stateCookie("", 0));
+  return new Response(null, { status: 303, headers: h });
 }

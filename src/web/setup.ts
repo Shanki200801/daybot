@@ -111,6 +111,15 @@ export async function postSetup(req: Request, env: Env, deps: Deps, mods: Module
     return done("telegram");
   }
 
+  const action = str("action");
+  const sep = action.indexOf(":");
+  if (sep > 0) {
+    const m = mods.find((x) => x.id === action.slice(0, sep));
+    if (!m?.setupAction) return fail("Unknown action.");
+    const err = await m.setupAction(ctx, action.slice(sep + 1), form);
+    return err ? fail(err) : done(m.id);
+  }
+
   const modId = str("module");
   if (modId === "core") {
     const tz = str("timezone") || DEFAULT_TZ;

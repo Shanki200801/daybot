@@ -1,0 +1,145 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { makeSessionCookie } from "../src/auth/session";
+import { GOOGLE_TOKEN, GOOGLE_USERINFO } from "../src/auth/google";
+import { buildCtx } from "../src/core/ctx";
+import type { Ctx } from "../src/core/module";
+import { runDue } from "../src/core/scheduler";
+import { Store } from "../src/core/store";
+import { localDayRange } from "../src/core/time";
+import { parseIcs } from "../src/modules/calendar/ical";
+import { calendarModule, todayEvents } from "../src/modules/calendar/index";
+import { handleFetch } from "../src/web/routes";
+import gEvents from "./fixtures/google-events.json";
+import icsText from "./fixtures/personal.ics?raw";
+import { FakeTransport, fakeFetch, fixedClock, json, testDeps, testEnv } from "./helpers";
+
+const e = testEnv();
+const store = () => new Store(e.DB, e.APP_KEY);
+const TZ = "Asia/Kolkata";
+const ICS_URL = "GET https://cal.example.com/personal.ics";
+const G_EVENTS = "GET https://www.googleapis.com/calendar/v3/calendars/primary/events";
+const ist = (date: string, hhmm: string) => new Date(`${date}T${hhmm}:00+05:30`).toISOString();
+
+let t: FakeTransport;
+async function ctxAt(iso: string, routes: Parameters<typeof fakeFetch>[0]): Promise<Ctx & { calls: Request[] }> {
+  const f = fakeFetch(routes);
+  const ctx = await buildCtx(e, testDeps({ fetch: f, now: fixedClock(iso), transport: t }));
+  return Object.assign(ctx, { calls: f.calls });
+}
+const okRoutes = () => ({
+  [`POST ${GOOGLE_TOKEN}`]: () => json({ access_token: "at" }),
+  [G_EVENTS]: () => json(gEvents),
+  [ICS_URL]: () => new Response(icsText, { headers: { "content-type": "text/calendar" } }),
+});
+
+beforeEach(async () => {
+  await e.DB.exec("DELETE FROM settings; DELETE FROM secrets; DELETE FROM kv; DELETE FROM schedule_runs; DELETE FROM google_connections;");
+  await e.DB.prepare("INSERT INTO google_connections (email, label, calendars, status) VALUES ('me@work.example', 'Work', '[\"primary\"]', 'ok')").run();
+  await store().setSecret("google.refresh.me@work.example", "rt-1");
+  await store().set("calendar", "ical_sources", "Personal | https://cal.example.com/personal.ics");
+  t = new FakeTransport();
+});
+
+describe("parseIcs", () => {
+  const day = (d: string) => localDayRange(d, TZ);
+
+  it("expands a weekly TZID standup on weekdays only, honours EXDATE, unfolds lines", () => {
+    const mon = parseIcs(icsText, "Personal", day("2026-12-07"), TZ, "owner@example.com");
+    const standup = mon.filter((x) => x.title.startsWith("Daily standup"));
+    expect(standup).toHaveLength(1);
+    expect(standup[0].start.toISOString()).toBe("2026-12-07T05:00:00.000Z");
+    expect(standup[0].title).toBe("Daily standup with the platform team and friends");
+    expect(parseIcs(icsText, "Personal", day("2026-12-06"), TZ).filter((x) => x.title.startsWith("Daily"))).toEqual([]);
+    expect(parseIcs(icsText, "Personal", day("2026-12-08"), TZ).filter((x) => x.title.startsWith("Daily"))).toEqual([]); // EXDATE
+    expect(parseIcs(icsText, "Personal", day("2026-12-09"), TZ).filter((x) => x.title.startsWith("Daily"))).toHaveLength(1);
+  });
+
+  it("declined only when the owner declined; all-day flagged; URL kept as link", () => {
+    const mon = parseIcs(icsText, "Personal", day("2026-12-07"), TZ, "owner@example.com");
+    expect(mon.find((x) => x.title === "Design review")?.declined).toBe(true);
+    const lunch = mon.find((x) => x.title === "Lunch")!;
+    expect(lunch.declined).toBe(false);
+    expect(lunch.link).toBe("https://meet.google.com/abc-defg-hij");
+    expect(mon.find((x) => x.title === "Offsite")?.allDay).toBe(true);
+  });
+
+  it("handles DAILY with COUNT and UNTIL", () => {
+    const ics = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:d", "DTSTART:20261205T030000Z", "DTEND:20261205T033000Z", "RRULE:FREQ=DAILY;COUNT=2", "SUMMARY:Gym", "END:VEVENT",
+      "BEGIN:VEVENT", "UID:u", "DTSTART:20261201T040000Z", "DTEND:20261201T043000Z", "RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20261207T000000Z", "SUMMARY:Alt", "END:VEVENT", "END:VCALENDAR"].join("\n");
+    expect(parseIcs(ics, "x", day("2026-12-06"), TZ).map((x) => x.title)).toEqual(["Gym"]);
+    expect(parseIcs(ics, "x", day("2026-12-07"), TZ).map((x) => x.title)).toEqual([]);
+    expect(parseIcs(ics, "x", day("2026-12-05"), TZ).map((x) => x.title).sort()).toEqual(["Alt", "Gym"]);
+  });
+});
+
+describe("todayEvents + digest", () => {
+  it("merges google + ical, drops declined/all-day/cancelled, sorts by start", async () => {
+    const ctx = await ctxAt(ist("2026-12-07", "05:45"), okRoutes());
+    const { events, warnings } = await todayEvents(ctx);
+    expect(warnings).toEqual([]);
+    expect(events.map((x) => `${x.source}:${x.title}`)).toEqual([
+      "Work:1:1 with lead", "Personal:Daily standup with the platform team and friends", "Work:Vendor call", "Personal:Lunch",
+    ]);
+    const s = await calendarModule.digest!(ctx);
+    expect(s).toMatchObject({ heading: "📅 Today" });
+    const sec = s as { lines: string[]; buttons: { label: string; url: string }[][] };
+    expect(sec.lines[0]).toBe("09:00–09:30  1:1 with lead  (Work)");
+    expect(sec.buttons.map((r) => r[0].url)).toEqual(["https://meet.google.com/xyz-abcd-efg", "https://zoom.example/j/1", "https://meet.google.com/abc-defg-hij"]);
+  });
+
+  it("no events → No meetings", async () => {
+    await e.DB.exec("DELETE FROM google_connections; DELETE FROM settings;");
+    const s = await calendarModule.digest!(await ctxAt(ist("2026-12-07", "05:45"), {}));
+    expect(s).toEqual({ heading: "📅 Today", lines: ["No meetings 🎉"] });
+  });
+
+  it("invalid_grant: warning line, status reconnect, iCal still shown", async () => {
+    const ctx = await ctxAt(ist("2026-12-07", "05:45"), { ...okRoutes(), [`POST ${GOOGLE_TOKEN}`]: () => json({ error: "invalid_grant" }, 400) });
+    const s = (await calendarModule.digest!(ctx)) as { lines: string[] };
+    expect(s.lines).toContain("⚠️ me@work.example: reconnect in setup");
+    expect(s.lines.some((l) => l.includes("Daily standup"))).toBe(true);
+    const row = await e.DB.prepare("SELECT status FROM google_connections WHERE email = 'me@work.example'").first<{ status: string }>();
+    expect(row?.status).toBe("reconnect");
+  });
+});
+
+describe("ping", () => {
+  it("pings once 10 minutes before, and reuses cached events", async () => {
+    await e.DB.exec("DELETE FROM google_connections;");
+    const c1 = await ctxAt(ist("2026-12-07", "10:20"), okRoutes());
+    await runDue(c1, [calendarModule]);
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0].text).toBe("⏰ in 10 min: Daily standup with the platform team and friends");
+    const c2 = await ctxAt(ist("2026-12-07", "10:21"), okRoutes());
+    await runDue(c2, [calendarModule]);
+    expect(t.sent).toHaveLength(1);
+    expect(c2.calls).toHaveLength(0); // served from the 5-minute cache
+  });
+});
+
+describe("google connection flow", () => {
+  it("connect requires the owner and uses a cal: state with offline access", async () => {
+    const anon = await handleFetch(new Request("https://daybot.test/auth/google/start?cal=1"), e, testDeps());
+    expect(anon.headers.get("location")).toBe("/login");
+    const cookie = (await makeSessionCookie(e.SESSION_SECRET, "owner@example.com", new Date("2026-12-06T00:15:00Z"))).split(";")[0];
+    const res = await handleFetch(new Request("https://daybot.test/auth/google/start?cal=1", { headers: { cookie } }), e, testDeps());
+    const loc = new URL(res.headers.get("location")!);
+    expect(loc.searchParams.get("state")).toMatch(/^cal:/);
+    expect(loc.searchParams.get("access_type")).toBe("offline");
+    expect(loc.searchParams.get("scope")).toContain("calendar.readonly");
+  });
+
+  it("callback stores the refresh token and the connection for any Google account", async () => {
+    const cookie = (await makeSessionCookie(e.SESSION_SECRET, "owner@example.com", new Date("2026-12-06T00:15:00Z"))).split(";")[0];
+    const f = fakeFetch({
+      [`POST ${GOOGLE_TOKEN}`]: () => json({ access_token: "at", refresh_token: "rt-new" }),
+      [`GET ${GOOGLE_USERINFO}`]: () => json({ email: "Someone@Corp.example", email_verified: true }),
+    });
+    const res = await handleFetch(new Request("https://daybot.test/auth/google/callback?code=c&state=cal:abc", { headers: { cookie: `${cookie}; oauth_state=cal:abc` } }),
+      e, testDeps({ fetch: f }));
+    expect(res.status).toBe(303);
+    expect(await store().getSecret("google.refresh.someone@corp.example")).toBe("rt-new");
+    const row = await e.DB.prepare("SELECT label, status FROM google_connections WHERE email = 'someone@corp.example'").first<{ label: string; status: string }>();
+    expect(row).toEqual({ label: "corp.example", status: "ok" });
+  });
+});

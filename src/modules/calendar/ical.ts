@@ -1,0 +1,188 @@
+import { localParts, zonedToUtc } from "../../core/time";
+import type { CalEvent, Range } from "./types";
+
+export type { CalEvent } from "./types";
+
+interface Prop { name: string; params: Record<string, string>; value: string }
+interface Stamp { at: Date; allDay: boolean; tz: string; date: string; time: string }
+
+const WEEKDAY: Record<string, number> = { SU: 0, MO: 1, TU: 2, WE: 3, TH: 4, FR: 5, SA: 6 };
+const MAX_STEPS = 20000;
+
+function unfold(text: string): string[] {
+  return text.replace(/\r\n/g, "\n").replace(/\n[ \t]/g, "").split("\n");
+}
+
+function parseLine(line: string): Prop | null {
+  let i = 0, inQuote = false;
+  for (; i < line.length; i++) {
+    const c = line[i];
+    if (c === '"') inQuote = !inQuote;
+    else if (c === ":" && !inQuote) break;
+  }
+  if (i >= line.length) return null;
+  const [name, ...rawParams] = line.slice(0, i).split(";");
+  const params: Record<string, string> = {};
+  for (const p of rawParams) {
+    const eq = p.indexOf("=");
+    if (eq > 0) params[p.slice(0, eq).toUpperCase()] = p.slice(eq + 1).replace(/^"|"$/g, "");
+  }
+  return { name: name.toUpperCase(), params, value: line.slice(i + 1) };
+}
+
+const unescape = (v: string) => v.replace(/\\n/gi, " ").replace(/\\([,;\\])/g, "$1").trim();
+
+function validTz(tz: string | undefined): tz is string {
+  if (!tz) return false;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; }
+}
+
+/** One DTSTART/DTEND/EXDATE value → instant plus its wall-clock form in the event's zone. */
+function stamp(value: string, params: Record<string, string>, fallbackTz: string): Stamp | null {
+  const v = value.trim();
+  const tz = validTz(params.TZID) ? params.TZID : fallbackTz;
+  let m = /^(\d{4})(\d{2})(\d{2})$/.exec(v);
+  if (m || params.VALUE === "DATE") {
+    m ??= /^(\d{4})(\d{2})(\d{2})/.exec(v);
+    if (!m) return null;
+    const date = `${m[1]}-${m[2]}-${m[3]}`;
+    return { at: zonedToUtc(date, "00:00", fallbackTz), allDay: true, tz: fallbackTz, date, time: "00:00:00" };
+  }
+  m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z?)$/.exec(v);
+  if (!m) return null;
+  const date = `${m[1]}-${m[2]}-${m[3]}`;
+  const time = `${m[4]}:${m[5]}:${m[6]}`;
+  if (m[7] === "Z") {
+    const at = new Date(`${date}T${time}Z`);
+    // Recur in the owner's zone so a weekly UTC meeting keeps its local weekday.
+    const lp = localParts(at, fallbackTz);
+    return { at, allDay: false, tz: fallbackTz, date: lp.date, time: `${lp.time}:${m[6]}` };
+  }
+  return { at: zonedToUtc(date, time, tz), allDay: false, tz, date, time };
+}
+
+function duration(v: string): number {
+  const m = /^([+-])?P(?:(\d+)W)?(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/.exec(v.trim());
+  if (!m) return 0;
+  const [, sign, w, d, h, mi, s] = m;
+  const ms = ((+(w ?? 0) * 7 + +(d ?? 0)) * 86400 + +(h ?? 0) * 3600 + +(mi ?? 0) * 60 + +(s ?? 0)) * 1000;
+  return sign === "-" ? -ms : ms;
+}
+
+const dayNum = (date: string) => Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)) / 86400e3;
+const weekdayOf = (date: string) => new Date(dayNum(date) * 86400e3).getUTCDay();
+
+interface RawEvent { props: Prop[] }
+
+/**
+ * Parses an iCalendar feed into the events overlapping `range`.
+ * Supports DTSTART/DTEND/DURATION (UTC, TZID, floating, all-day), RRULE FREQ=DAILY|WEEKLY
+ * (INTERVAL, BYDAY, UNTIL, COUNT), EXDATE, RECURRENCE-ID overrides and STATUS:CANCELLED.
+ * Other frequencies yield only their first instance.
+ */
+export function parseIcs(text: string, source: string, range: Range, tz: string, ownerEmail?: string): CalEvent[] {
+  const raws: RawEvent[] = [];
+  let cur: RawEvent | null = null;
+  let nested = 0;
+  for (const line of unfold(text)) {
+    if (!line) continue;
+    const up = line.toUpperCase();
+    if (up === "BEGIN:VEVENT") { cur = { props: [] }; nested = 0; continue; }
+    if (!cur) continue;
+    if (up === "END:VEVENT") { raws.push(cur); cur = null; continue; }
+    if (up.startsWith("BEGIN:")) { nested++; continue; }
+    if (up.startsWith("END:")) { nested = Math.max(0, nested - 1); continue; }
+    if (nested) continue;
+    const p = parseLine(line);
+    if (p) cur.props.push(p);
+  }
+
+  const owner = ownerEmail?.trim().toLowerCase();
+  const overrides = new Set<string>();
+  const out: CalEvent[] = [];
+  const singles: { uid: string; ev: CalEvent }[] = [];
+  const series: { uid: string; base: Omit<CalEvent, "id" | "start" | "end">; start: Stamp; durMs: number; rrule: Record<string, string>; ex: Set<number> }[] = [];
+
+  for (const r of raws) {
+    const get = (n: string) => r.props.find((p) => p.name === n);
+    if ((get("STATUS")?.value ?? "").toUpperCase() === "CANCELLED") continue;
+    const ds = get("DTSTART");
+    const start = ds && stamp(ds.value, ds.params, tz);
+    if (!start) continue;
+    const de = get("DTEND");
+    const endStamp = de && stamp(de.value, de.params, tz);
+    let durMs = endStamp ? endStamp.at.getTime() - start.at.getTime() : get("DURATION") ? duration(get("DURATION")!.value) : start.allDay ? 86400e3 : 0;
+    if (durMs < 0) durMs = 0;
+    const uid = get("UID")?.value ?? `${source}:${start.at.toISOString()}`;
+    const declined = !!owner && r.props.some((p) => p.name === "ATTENDEE" && (p.params.PARTSTAT ?? "").toUpperCase() === "DECLINED"
+      && p.value.replace(/^mailto:/i, "").trim().toLowerCase() === owner);
+    const link = get("X-GOOGLE-CONFERENCE")?.value || get("URL")?.value || undefined;
+    const base = { source, title: unescape(get("SUMMARY")?.value ?? "") || "(no title)", allDay: start.allDay, declined, ...(link ? { link } : {}) };
+
+    const rid = get("RECURRENCE-ID");
+    if (rid) {
+      const ridStamp = stamp(rid.value, rid.params, tz);
+      if (ridStamp) overrides.add(`${uid}|${ridStamp.at.getTime()}`);
+      singles.push({ uid, ev: { ...base, id: `${uid}@${start.at.toISOString()}`, start: start.at, end: new Date(start.at.getTime() + durMs) } });
+      continue;
+    }
+    const rr = get("RRULE");
+    if (!rr) {
+      singles.push({ uid, ev: { ...base, id: `${uid}@${start.at.toISOString()}`, start: start.at, end: new Date(start.at.getTime() + durMs) } });
+      continue;
+    }
+    const rrule: Record<string, string> = {};
+    for (const kv of rr.value.split(";")) { const [k, v] = kv.split("="); if (k && v) rrule[k.toUpperCase()] = v.toUpperCase(); }
+    const ex = new Set<number>();
+    for (const p of r.props.filter((x) => x.name === "EXDATE")) {
+      for (const v of p.value.split(",")) { const s = stamp(v, p.params, tz); if (s) ex.add(s.at.getTime()); }
+    }
+    series.push({ uid, base, start, durMs, rrule, ex });
+  }
+
+  const overlaps = (s: Date, e: Date, allDay: boolean) => s < range.end && (e > range.start || (!allDay && e.getTime() === s.getTime() && s >= range.start));
+
+  for (const { ev } of singles) if (overlaps(ev.start, ev.end, ev.allDay)) out.push(ev);
+
+  const lastDate = localParts(new Date(range.end.getTime() - 1), tz).date;
+  const firstDay = dayNum(localParts(range.start, tz).date) - 1; // -1: an event from yesterday may run into the range
+  for (const s of series) {
+    const freq = s.rrule.FREQ;
+    const interval = Math.max(1, parseInt(s.rrule.INTERVAL ?? "1", 10) || 1);
+    const count = s.rrule.COUNT ? parseInt(s.rrule.COUNT, 10) : Infinity;
+    const untilStamp = s.rrule.UNTIL ? stamp(s.rrule.UNTIL, {}, tz) : null;
+    const until = untilStamp ? (untilStamp.allDay ? untilStamp.at.getTime() + 86400e3 - 1 : untilStamp.at.getTime()) : Infinity;
+    const byday = (s.rrule.BYDAY ?? "").split(",").map((d) => WEEKDAY[d.replace(/^[+-]?\d+/, "")]).filter((d) => d !== undefined);
+    const days = freq === "WEEKLY" && byday.length ? new Set(byday) : new Set([weekdayOf(s.start.date)]);
+    const startDay = dayNum(s.start.date);
+    const startWeek = Math.floor((startDay - ((weekdayOf(s.start.date) + 6) % 7)) / 7); // weeks start Monday
+    const endDay = dayNum(lastDate);
+
+    if (freq !== "DAILY" && freq !== "WEEKLY") {
+      const e = new Date(s.start.at.getTime() + s.durMs);
+      if (!s.ex.has(s.start.at.getTime()) && overlaps(s.start.at, e, s.base.allDay)) out.push({ ...s.base, id: `${s.uid}@${s.start.at.toISOString()}`, start: s.start.at, end: e });
+      continue;
+    }
+
+    let n = 0;
+    // COUNT needs every instance from the start; otherwise skip straight to the range.
+    const from = count === Infinity ? Math.max(startDay, firstDay) : startDay;
+    for (let d = from, steps = 0; d <= endDay && n < count && steps < MAX_STEPS; d++, steps++) {
+      const date = new Date(d * 86400e3).toISOString().slice(0, 10);
+      if (freq === "DAILY") {
+        if ((d - startDay) % interval !== 0) continue;
+      } else {
+        const wk = Math.floor((d - ((weekdayOf(date) + 6) % 7)) / 7);
+        if ((wk - startWeek) % interval !== 0 || !days.has(weekdayOf(date))) continue;
+      }
+      const at = s.base.allDay ? zonedToUtc(date, "00:00", tz) : zonedToUtc(date, s.start.time, s.start.tz);
+      if (at.getTime() < s.start.at.getTime()) continue;
+      if (at.getTime() > until) break;
+      n++;
+      if (s.ex.has(at.getTime()) || overrides.has(`${s.uid}|${at.getTime()}`)) continue;
+      const end = new Date(at.getTime() + s.durMs);
+      if (overlaps(at, end, s.base.allDay)) out.push({ ...s.base, id: `${s.uid}@${at.toISOString()}`, start: at, end });
+    }
+  }
+  return out.sort((a, b) => a.start.getTime() - b.start.getTime());
+}

@@ -34,14 +34,19 @@ function offsetMs(d: Date, tz: string): number {
   return asUtc - Math.floor(d.getTime() / 1000) * 1000;
 }
 
-/** UTC instant of local midnight at the start of `date`. */
-function localMidnight(date: string, tz: string): Date {
+/** UTC instant of wall-clock `date` + `time` ("HH:MM" or "HH:MM:SS") in `tz`. */
+export function zonedToUtc(date: string, time: string, tz: string): Date {
   const [y, m, d] = date.split("-").map(Number);
-  const guess = Date.UTC(y, m - 1, d);
+  const [hh = 0, mi = 0, ss = 0] = time.split(":").map(Number);
+  const guess = Date.UTC(y, m - 1, d, hh, mi, ss);
   // Two passes settle the offset even across a DST change.
   let t = guess - offsetMs(new Date(guess), tz);
   t = guess - offsetMs(new Date(t), tz);
   return new Date(t);
+}
+
+function localMidnight(date: string, tz: string): Date {
+  return zonedToUtc(date, "00:00", tz);
 }
 
 export function localDayRange(date: string, tz: string): { start: Date; end: Date } {

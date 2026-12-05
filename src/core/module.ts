@@ -31,6 +31,8 @@ export interface Module {
   digest?: (ctx: Ctx) => Promise<Section | Section[] | null>;
   /** Extra HTML under the module's card on the setup page (e.g. Google connections). `hidden` carries the CSRF field. */
   setupHtml?: (ctx: Ctx, hidden: string) => Promise<string>;
+  /** Handles a setup form posted with action "<module id>:<action>". Returns an error message, or null on success. */
+  setupAction?: (ctx: Ctx, action: string, form: FormData) => Promise<string | null>;
 }
 
 export interface Ctx {
