@@ -29,6 +29,8 @@ export interface Module {
   actions?: Record<string, (ctx: Ctx, arg: string, inc: Incoming) => Promise<void>>;
   onText?: (ctx: Ctx, text: string) => Promise<void>;
   digest?: (ctx: Ctx) => Promise<Section | Section[] | null>;
+  /** Extra HTML under the module's card on the setup page (e.g. Google connections). `hidden` carries the CSRF field. */
+  setupHtml?: (ctx: Ctx, hidden: string) => Promise<string>;
 }
 
 export interface Ctx {

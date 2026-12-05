@@ -5,6 +5,7 @@ import { randomId, safeEqual } from "../core/crypto";
 import { Store } from "../core/store";
 import type { Deps, Env } from "../env";
 import { page, redirect } from "./html";
+import { getSetup, postSetup } from "./setup";
 
 const STATE_COOKIE = "oauth_state";
 const stateCookie = (v: string, maxAge: number) => `${STATE_COOKIE}=${v}; HttpOnly; Secure; SameSite=Lax; Path=/auth; Max-Age=${maxAge}`;
@@ -30,11 +31,13 @@ export async function handleFetch(req: Request, env: Env, deps: Deps): Promise<R
 
   if (path === "/logout") return redirect("/login", [clearSessionCookie()]);
 
-  if (path === "/setup" || path === "/board" || path === "/") {
+  if (path === "/setup") return req.method === "POST" ? postSetup(req, env, deps) : getSetup(req, env, deps);
+
+  if (path === "/board" || path === "/") {
     const owner = await requireOwner(req, env, deps);
     if (owner instanceof Response) return owner;
     if (path === "/") return redirect("/setup");
-    return page("daybot", `<p>Signed in as owner.</p>`);
+    return page("daybot board", `<nav><a href="/setup">Setup</a></nav><h1>Board</h1><p class="muted">The idea board arrives in the next release.</p>`);
   }
 
   return new Response("Not found", { status: 404 });

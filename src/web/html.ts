@@ -4,11 +4,17 @@ export function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 }
 
-const STYLE = `body{font:16px/1.5 system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;color:#1d1d1f}
-a.btn,button{display:inline-block;padding:.5rem 1rem;border-radius:.5rem;border:1px solid #ccc;background:#fff;color:inherit;text-decoration:none;cursor:pointer}
-fieldset{border:1px solid #ddd;border-radius:.5rem;margin:1rem 0}label{display:block;margin:.5rem 0}
-input[type=text],input[type=password],input[type=url],input[type=time],input[type=number],textarea,select{width:100%;padding:.4rem;box-sizing:border-box}
-.muted{color:#666}.ok{color:#1a7f37}.err{color:#b42318}`;
+const STYLE = `:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#fff;--muted:#6e6e73;--line:#d2d2d7;--card:#f5f5f7;--accent:#0a66c2}
+@media (prefers-color-scheme:dark){:root{--fg:#f5f5f7;--bg:#111;--muted:#a1a1a6;--line:#3a3a3c;--card:#1c1c1e;--accent:#4c9aff}}
+body{font:16px/1.5 system-ui,-apple-system,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem;color:var(--fg);background:var(--bg)}
+h1{font-size:1.6rem}h2{font-size:1.15rem;margin:0 0 .5rem}a{color:var(--accent)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1rem;margin:1rem 0}
+a.btn,button{display:inline-block;padding:.45rem 1rem;border-radius:.5rem;border:1px solid var(--line);background:var(--bg);color:var(--fg);text-decoration:none;cursor:pointer;font:inherit}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+label{display:block;margin:.6rem 0}label.inline{display:flex;gap:.5rem;align-items:center}
+input[type=text],input[type=password],input[type=url],input[type=time],input[type=number],textarea,select{width:100%;padding:.45rem;box-sizing:border-box;border:1px solid var(--line);border-radius:.4rem;background:var(--bg);color:var(--fg);font:inherit}
+.muted,small{color:var(--muted)}.ok{color:#1a7f37}.err{color:#d93025}code{background:var(--card);padding:0 .25rem;border-radius:.25rem}
+nav{display:flex;gap:1rem;justify-content:flex-end}`;
 
 /** `body` must already be escaped HTML. */
 export function page(title: string, body: string, status = 200, headers: HeadersInit = {}): Response {
