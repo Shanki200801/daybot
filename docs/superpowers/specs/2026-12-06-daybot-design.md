@@ -103,7 +103,7 @@ Cron(1m) ──▶│          scheduled() ─▶ Scheduler ─▶ Modules ─�
 
 ### 5.1 Messaging SDK (in the tgnotify repo)
 
-New TypeScript-only subpath exports. Like the existing `login`, they sit outside the Go/Python contract; document that in the README Contract section. All are Web-standard APIs only, so they must not import `./index.ts` (that keeps `node:` imports out of Workers bundles).
+New subpath exports, **with Go (`bot` package) and Python (`tgnotify.bot`) equivalents** (owner decision, 2026-12-06), all bound by tgnotify's `docs/messaging-contract.md`. daybot uses the TypeScript ones. The TS modules are Web-standard APIs only, so they must not import `./index.ts` (that keeps `node:` imports out of Workers bundles).
 
 **`tgnotify/core`: transport-agnostic types**
 - `OutMessage`:
@@ -305,7 +305,7 @@ interface Module {
 - B12: cycle restarts from the day "Taken" is tapped; a 20:00 nag if not taken.
 - "Yesterday" = owner-local calendar day.
 - AI fallback is the default board (Ideas) with a note.
-- The SDK keeps the `tgnotify` name for now; the new transport-agnostic parts are TypeScript only.
+- The SDK keeps the `tgnotify` name for now; the messaging modules ship in TS, Go and Python (owner asked for parity).
 - One every-minute cron plus a DB-driven scheduler instead of fixed cron expressions.
 - Discord capture is via `/note` (a platform constraint).
 - Design doc lives in `Workspace/Personal/docs/` until the `daybot` repo exists, then moves into it.
