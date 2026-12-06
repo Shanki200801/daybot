@@ -5,6 +5,7 @@ import { hmac, safeEqual } from "../core/crypto";
 import { buildCtx, DEFAULT_TZ } from "../core/ctx";
 import type { Ctx, FieldSpec, Module } from "../core/module";
 import { modules as registered } from "../core/registry";
+import { rebaseDailyRuns } from "../core/scheduler";
 import type { Deps, Env } from "../env";
 import { esc, page } from "./html";
 
@@ -136,6 +137,7 @@ export async function postSetup(req: Request, env: Env, deps: Deps, mods: Module
   if (modId === "core") {
     const tz = str("timezone") || DEFAULT_TZ;
     if (!validTz(tz)) return fail(`Unknown timezone "${tz}".`);
+    if (tz !== ctx.tz) await rebaseDailyRuns(env.DB, ctx.tz, tz, ctx.now);
     await ctx.store.set("core", "timezone", tz);
     return done("core");
   }

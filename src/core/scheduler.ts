@@ -1,5 +1,38 @@
 import type { Ctx, Module, Schedule } from "./module";
 import { modules as registered } from "./registry";
+import { addDays, localParts } from "./time";
+
+const KEEP_DAYS = 7;
+
+/** Built-in daily cleanup: old run records (the per-minute ping adds ~1,440 a day) and expired kv rows. */
+export const housekeeping: Module = {
+  id: "core",
+  title: "Housekeeping",
+  settings: [],
+  enabledByDefault: true,
+  schedules: [{ id: "housekeeping", at: () => "03:30" }],
+  async runSchedule(ctx) {
+    await ctx.env.DB.prepare("DELETE FROM schedule_runs WHERE slot < ?").bind(addDays(ctx.local.date, -KEEP_DAYS)).run();
+    await ctx.env.DB.prepare("DELETE FROM kv WHERE expires_at IS NOT NULL AND expires_at <= ?").bind(ctx.now.getTime()).run();
+  },
+};
+
+/**
+ * Daily runs are keyed by the local date. When the timezone changes, carry today's records to the
+ * new local date (moving east past midnight would otherwise run the morning jobs again), or drop
+ * them when the new date is earlier (they would otherwise block tomorrow's runs).
+ */
+export async function rebaseDailyRuns(db: D1Database, oldTz: string, newTz: string, now: Date): Promise<void> {
+  const from = localParts(now, oldTz).date;
+  const to = localParts(now, newTz).date;
+  if (from === to) return;
+  if (to > from) {
+    await db.prepare(`INSERT OR IGNORE INTO schedule_runs (module, schedule, slot, at, done, attempts)
+      SELECT module, schedule, ?, at, done, attempts FROM schedule_runs WHERE slot = ?`).bind(to, from).run();
+  } else {
+    await db.prepare("DELETE FROM schedule_runs WHERE slot = ?").bind(from).run();
+  }
+}
 
 const LEASE_MS = 5 * 60_000;
 const MAX_ATTEMPTS = 3;
@@ -12,7 +45,7 @@ const MAX_ATTEMPTS = 3;
  * every:n → due when minutes-since-midnight % n == 0; slot = "date HH:MM"; best effort, no retry.
  * Daily schedules run first so a slow per-minute job can't starve them.
  */
-export async function runDue(ctx: Ctx, mods: Module[] = registered): Promise<string[]> {
+export async function runDue(ctx: Ctx, mods: Module[] = [...registered, housekeeping]): Promise<string[]> {
   const ran: string[] = [];
   const [hh, mm] = ctx.local.time.split(":").map(Number);
   const minutes = hh * 60 + mm;

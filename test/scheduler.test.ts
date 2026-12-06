@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { buildCtx } from "../src/core/ctx";
 import type { Module } from "../src/core/module";
 import { moduleById, modules } from "../src/core/registry";
-import { runDue } from "../src/core/scheduler";
+import { housekeeping, rebaseDailyRuns, runDue } from "../src/core/scheduler";
 import { Store } from "../src/core/store";
 import { FakeTransport, fixedClock, testDeps, testEnv } from "./helpers";
 
@@ -129,5 +129,42 @@ describe("scheduler", () => {
   it("registry exposes modules in digest order", () => {
     expect(Array.isArray(modules)).toBe(true);
     expect(moduleById("does-not-exist")).toBeUndefined();
+  });
+});
+
+describe("timezone change", () => {
+  it("moving east past midnight does not run today's daily schedule twice; the next day still runs", async () => {
+    const { m, runs } = counter("daily", { at: "00:30" });
+    await runDue(await ctxAt("2026-12-05T19:00:00Z"), [m]); // 00:30 IST on 6 Dec
+    expect(runs).toEqual(["2026-12-06 00:30"]);
+    await rebaseDailyRuns(e.DB, "Asia/Kolkata", "Pacific/Kiritimati", new Date("2026-12-06T11:00:00Z")); // 01:00 on 7 Dec there
+    await new Store(e.DB, e.APP_KEY).set("core", "timezone", "Pacific/Kiritimati");
+    expect(await runDue(await ctxAt("2026-12-06T11:00:00Z"), [m])).toEqual([]);
+    expect(await runDue(await ctxAt("2026-12-07T10:30:00Z"), [m])).toEqual(["daily:s:2026-12-08"]);
+  });
+
+  it("moving west back to yesterday does not skip tomorrow's run", async () => {
+    const { m } = counter("daily", { at: "00:30" });
+    await runDue(await ctxAt("2026-12-05T19:00:00Z"), [m]); // ran 6 Dec, IST
+    await rebaseDailyRuns(e.DB, "Asia/Kolkata", "America/Los_Angeles", new Date("2026-12-05T19:30:00Z")); // 11:30 on 5 Dec there
+    await new Store(e.DB, e.APP_KEY).set("core", "timezone", "America/Los_Angeles");
+    expect(await runDue(await ctxAt("2026-12-06T08:30:00Z"), [m])).toEqual(["daily:s:2026-12-06"]); // 00:30 on 6 Dec, LA
+  });
+});
+
+describe("housekeeping", () => {
+  it("daily: drops run records older than 7 days and expired kv rows", async () => {
+    await e.DB.exec("DELETE FROM kv;");
+    const ins = (slot: string) => e.DB.prepare("INSERT INTO schedule_runs (module, schedule, slot, at, done, attempts) VALUES ('x', 's', ?, 0, 1, 1)").bind(slot).run();
+    await ins("2026-11-20"); await ins("2026-11-20 10:00"); await ins("2026-12-01"); await ins("2026-12-05 10:00");
+    const kv = new Store(e.DB, e.APP_KEY);
+    await kv.kvPut("old", "x", 60, new Date("2026-12-05T00:00:00Z"));
+    await kv.kvPut("fresh", "x", 3600, new Date("2026-12-05T23:30:00Z"));
+    await kv.kvPut("forever", "x", null, new Date("2026-12-01T00:00:00Z"));
+    expect(await runDue(await ctxAt("2026-12-05T22:00:00Z"), [housekeeping])).toEqual(["core:housekeeping:2026-12-06"]); // 03:30 IST
+    const { results } = await e.DB.prepare("SELECT slot FROM schedule_runs WHERE module = 'x' ORDER BY slot").all<{ slot: string }>();
+    expect(results.map((r) => r.slot)).toEqual(["2026-12-01", "2026-12-05 10:00"]);
+    const keys = (await e.DB.prepare("SELECT key FROM kv ORDER BY key").all<{ key: string }>()).results.map((r) => r.key);
+    expect(keys).toEqual(["forever", "fresh"]);
   });
 });
