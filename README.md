@@ -59,6 +59,16 @@ The Board module connects daybot to [board](https://github.com/Shanki200801/boar
 - **`/board`:** what's in progress and how many to-dos each board has, with a button to open the board.
 - **Digest:** the morning message gets a 🗂 Board section with the same summary.
 
+## Study
+
+A daily interview-prep lesson, sent as its own message (default 08:30, **Study → Send at** on the setup page).
+
+- **Mix:** on weekdays, DSA and system design alternate; at weekends you get a long read. When a track runs out, another one fills in.
+- **Message:** the track and title, a short summary, one recall question, and **📖 Read** / **✅ Got it** / **🔁 Again** buttons. **Again** brings the lesson back as a `🔁 Review` line three days later.
+- **`/study`:** the next lesson right now. It doesn't affect the morning send.
+- **Web:** `/study` is the archive (due reviews first, then everything delivered by date, then what's coming up) and `/study/<id>` is the lesson, behind the same Google sign-in as the setup page. The **Read** button links there, using the address you first signed in on.
+- **Lessons:** one markdown file per lesson in `content/study/` (format in [the design](docs/superpowers/specs/2026-12-06-study-design.md)). After changing them, run `npm run build:study` and commit the regenerated `src/modules/study/lessons.gen.ts`; a test fails if you forget.
+
 ## Develop
 
 ```sh

@@ -16,9 +16,9 @@ input[type=text],input[type=password],input[type=url],input[type=time],input[typ
 .muted,small{color:var(--muted)}.ok{color:#1a7f37}.err{color:#d93025}code{background:var(--card);padding:0 .25rem;border-radius:.25rem}
 nav{display:flex;gap:1rem;justify-content:flex-end}`;
 
-/** `body` must already be escaped HTML. */
-export function page(title: string, body: string, status = 200, headers: HeadersInit = {}): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${STYLE}</style></head><body>${body}</body></html>`;
+/** `body` must already be escaped HTML; `css` is trusted, constant page styling. */
+export function page(title: string, body: string, status = 200, headers: HeadersInit = {}, css = ""): Response {
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${STYLE}${css}</style></head><body>${body}</body></html>`;
   const h = new Headers(headers);
   h.set("content-type", "text/html; charset=utf-8");
   h.set("x-frame-options", "DENY");

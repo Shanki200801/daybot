@@ -6,6 +6,7 @@ import { Store } from "../core/store";
 import type { Deps, Env } from "../env";
 import { page, redirect } from "./html";
 import { getSetup, postSetup } from "./setup";
+import { handleStudy } from "./study";
 
 const STATE_COOKIE = "oauth_state";
 const stateCookie = (v: string, maxAge: number) => `${STATE_COOKIE}=${v}; HttpOnly; Secure; SameSite=Lax; Path=/auth; Max-Age=${maxAge}`;
@@ -41,6 +42,8 @@ export async function handleFetch(req: Request, env: Env, deps: Deps): Promise<R
   if (path === "/logout") return redirect("/login", [clearSessionCookie()]);
 
   if (path === "/setup") return req.method === "POST" ? postSetup(req, env, deps) : getSetup(req, env, deps);
+
+  if (path === "/study" || path.startsWith("/study/")) return handleStudy(req, env, deps);
 
   if (path === "/board" || path === "/") {
     const owner = await requireOwner(req, env, deps);
