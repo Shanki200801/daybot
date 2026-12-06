@@ -70,6 +70,7 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
   const a: Activity = { pushes: [], prsOpened: [], prsMerged: [], reviews: [], issues: [], comments: 0, repos: [], commits: [] };
   const repos = new Set<string>();
   let titles = 0;
+  const heads = new Map<string, string>(); // "repo|branch" -> latest pushed head sha
   const titleCache = new Map<string, string>();
   const label = async (repo: string, pr: any, n: unknown): Promise<string> => {
     const num = pr?.number ?? n ?? "?";
@@ -93,6 +94,7 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
         const branch = String(p.ref ?? "").replace(/^refs\/heads\//, "");
         const hit = a.pushes.find((x) => x.repo === repo && x.branch === branch);
         if (hit) hit.pushes++; else a.pushes.push({ repo, pushes: 1, branch });
+        if (typeof p.head === "string") heads.set(`${repo}|${branch}`, p.head);
         break;
       }
       case "PullRequestEvent":
@@ -124,7 +126,10 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
   // PushEvent no longer lists commits; the commits API (no file diffs) gives yesterday's messages.
   for (const p of a.pushes.slice(0, MAX_COMMIT_LOOKUPS)) {
     const q = new URLSearchParams({ sha: p.branch, author: login, since: range.start.toISOString(), until: range.end.toISOString(), per_page: String(COMMITS_PER_LOOKUP) });
-    const list = await soft(`https://api.github.com/repos/${p.repo}/commits?${q}`);
+    let list = await soft(`https://api.github.com/repos/${p.repo}/commits?${q}`);
+    // None authored by the user (a GitHub Action or bot pushing as them): describe the pushed head commit instead.
+    const head = heads.get(`${p.repo}|${p.branch}`);
+    if (Array.isArray(list) && !list.length && head) list = await soft(`https://api.github.com/repos/${p.repo}/commits?${new URLSearchParams({ sha: head, per_page: "1" })}`);
     if (!Array.isArray(list)) continue;
     const short = p.repo.split("/")[1] ?? p.repo;
     for (const c of list) {

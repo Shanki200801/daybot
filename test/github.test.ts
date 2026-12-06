@@ -59,6 +59,18 @@ describe("fetchActivity", () => {
     expect(Object.fromEntries(q)).toEqual({ sha: "main", author: "octo-personal", since: yesterday.start.toISOString(), until: yesterday.end.toISOString(), per_page: "5" });
   });
 
+  it("a push with none of the user's own commits (e.g. a GitHub Action) falls back to the pushed head commit", async () => {
+    const f = fakeFetch({
+      [PERSONAL]: () => json(events), ...extras,
+      "GET https://api.github.com/repos/octo-personal/daybot/commits": (req) =>
+        new URL(req.url).searchParams.has("author") ? json([]) : json([{ commit: { message: "daily brief 2026-12-05" } }]),
+    });
+    const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
+    expect(a.commits).toEqual(["daybot: daily brief 2026-12-05"]);
+    const fallback = f.calls.filter((c) => c.url.includes("/daybot/commits")).map((c) => Object.fromEntries(new URL(c.url).searchParams))[1];
+    expect(fallback).toEqual({ sha: "a1", per_page: "1" });
+  });
+
   it("a failed commit lookup leaves the counts intact", async () => {
     const f = fakeFetch({ [PERSONAL]: () => json(events), ...extras });
     const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
