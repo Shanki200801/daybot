@@ -10,6 +10,7 @@ import type { Deps, Env } from "../env";
 const API = "https://api.telegram.org";
 const LINK_KEY = "tg:link";
 const LINK_TTL = 600;
+const COMMANDS_KEY = "tg:commands";
 
 /** deps.transport when injected (tests); otherwise Telegram from the owner's stored settings. */
 export async function transportFor(_env: Env, store: Store, deps: Deps): Promise<Transport> {
@@ -56,6 +57,31 @@ export function allCommands(mods: Module[]): { command: string; description: str
   return out;
 }
 
+async function commandsHash(mods: Module[]): Promise<string> {
+  const data = new TextEncoder().encode(JSON.stringify(allCommands(mods)));
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Keeps Telegram's command menu in step with the registered commands: calls setMyCommands only when
+ * the command list changed since the last successful sync. Never throws; true only if Telegram was called successfully.
+ */
+export async function syncCommands(ctx: Ctx, mods: Module[] = registered): Promise<boolean> {
+  try {
+    const token = await ctx.store.getSecret("telegram.token");
+    if (!token) return false;
+    const hash = await commandsHash(mods);
+    if ((await ctx.store.kvGet(COMMANDS_KEY, ctx.now)) === hash) return false;
+    await botApi(ctx.deps, token, "setMyCommands", { commands: allCommands(mods) });
+    await ctx.store.kvPut(COMMANDS_KEY, hash, null, ctx.now);
+    return true;
+  } catch (err) {
+    ctx.log(`command sync failed: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
 /** Validates the token, stores it, registers the webhook and returns a one-time link code (10 min). */
 export async function connectTelegram(env: Env, deps: Deps, store: Store, token: string, origin: string, mods: Module[] = registered): Promise<{ username: string; linkCode: string }> {
   token = token.trim();
@@ -66,6 +92,7 @@ export async function connectTelegram(env: Env, deps: Deps, store: Store, token:
     url: `${origin}/tg/webhook`, secret_token: secret, allowed_updates: ["message", "callback_query"], drop_pending_updates: true,
   });
   await botApi(deps, token, "setMyCommands", { commands: allCommands(mods) });
+  await store.kvPut(COMMANDS_KEY, await commandsHash(mods), null, deps.now());
   await store.setSecret("telegram.token", token);
   await store.setSecret("telegram.webhook_secret", secret);
   const linkCode = randomId(6);
@@ -110,6 +137,7 @@ async function dispatch(ctx: Ctx, inc: Incoming, mods: Module[]): Promise<void> 
 
   if (inc.kind === "command") {
     if (inc.name === "start" || inc.name === "help") {
+      await syncCommands(ctx, mods);
       const lines = allCommands(mods).map((c) => `/${c.command} — ${c.description}`);
       await reply(ctx, inc, { title: "daybot", text: lines.join("\n") });
       return;

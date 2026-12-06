@@ -1,3 +1,4 @@
+import { syncCommands } from "../chat/telegram";
 import type { Ctx, Module, Schedule } from "./module";
 import { modules as registered } from "./registry";
 import { addDays, localParts } from "./time";
@@ -14,6 +15,7 @@ export const housekeeping: Module = {
   async runSchedule(ctx) {
     await ctx.env.DB.prepare("DELETE FROM schedule_runs WHERE slot < ?").bind(addDays(ctx.local.date, -KEEP_DAYS)).run();
     await ctx.env.DB.prepare("DELETE FROM kv WHERE expires_at IS NOT NULL AND expires_at <= ?").bind(ctx.now.getTime()).run();
+    await syncCommands(ctx);
   },
 };
 
