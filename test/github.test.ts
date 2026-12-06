@@ -79,9 +79,18 @@ describe("github digest", () => {
     expect(s).toEqual([{ heading: "🏠 Personal GitHub", lines: ["2 pushes to 2 repos · 1 PR opened · 1 PR merged · 1 review · 1 issue · 1 comment"] }]);
   });
 
-  it("uses AI lines when available (max 3)", async () => {
-    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events), ...extras }, "- Shipped the SDK\nOpened a docs PR\nx\ny"))) as Section[];
-    expect(s[0].lines).toEqual(["Shipped the SDK", "Opened a docs PR", "x"]);
+  it("counts come from the code; AI adds one line about what the work was about", async () => {
+    const s = (await githubModule.digest!(await ctxWith({ [PERSONAL]: () => json(events), ...extras }, "- Shipped the messaging SDK\nwith 3 commits\nx"))) as Section[];
+    expect(s[0].lines).toEqual(["2 pushes to 2 repos · 1 PR opened · 1 PR merged · 1 review · 1 issue · 1 comment", "Shipped the messaging SDK"]);
+  });
+
+  it("pushes only: no titles to describe, so counts only and no AI call", async () => {
+    const pushesOnly = (events as { type: string }[]).filter((ev) => ev.type === "PushEvent");
+    const ctx = await ctxWith({ [PERSONAL]: () => json(pushesOnly), ...extras });
+    let calls = 0;
+    const s = (await githubModule.digest!({ ...ctx, ai: { complete: async () => { calls++; return "with 1 commit"; } } })) as Section[];
+    expect(s[0].lines).toEqual(["2 pushes to 2 repos"]);
+    expect(calls).toBe(0);
   });
 
   it("a rejected work token warns and personal still renders", async () => {

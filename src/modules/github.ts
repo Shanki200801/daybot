@@ -137,13 +137,19 @@ export function countsLine(a: Activity): string {
   return parts.join(" · ");
 }
 
-const SYSTEM = "Summarise a developer's GitHub activity for yesterday in at most 3 short plain-text lines. No markdown, no emojis, no preamble.";
+const SYSTEM = "You get the titles of a developer's pull requests, reviews and issues from yesterday. "
+  + "Write ONE short plain-text line (max 15 words) saying what the work was about. "
+  + "No numbers or counts (they are shown separately), no markdown, no emojis, no preamble.";
 
+/** The counts line is built here from the events, so it is always true. AI only adds what the work was about. */
 export async function summarize(ctx: Ctx, kind: "work" | "personal", a: Activity): Promise<string[]> {
   if (isQuiet(a)) return ["quiet day"];
-  const out = await ctx.ai.complete(SYSTEM, JSON.stringify({ account: kind, ...a }), { maxTokens: 200 });
-  const lines = (out ?? "").split("\n").map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()).filter(Boolean).slice(0, 3);
-  return lines.length ? lines : [countsLine(a)];
+  const counts = countsLine(a);
+  const titles = { opened: a.prsOpened, merged: a.prsMerged, reviewed: a.reviews, issues: a.issues };
+  if (!Object.values(titles).some((t) => t.length)) return [counts];
+  const out = await ctx.ai.complete(SYSTEM, JSON.stringify({ account: kind, repos: a.repos, ...titles }), { maxTokens: 60 });
+  const line = (out ?? "").split("\n").map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()).find(Boolean);
+  return line ? [counts, line.length > 140 ? `${line.slice(0, 139)}…` : line] : [counts];
 }
 
 const ACCOUNTS = [
