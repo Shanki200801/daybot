@@ -1,8 +1,8 @@
 import type { MessageRef, OutButton, OutMessage } from "tgnotify/core";
-import type { Ctx, Module } from "../../core/module";
+import type { Ctx, Module, Section } from "../../core/module";
 import { sendSafe } from "../../core/send";
-import { saveToInbox } from "../inbox";
-import { BoardError, boardConfig, createCard, listBoards, patchCard, type BoardInfo } from "./client";
+import { markForwarded, pendingInbox, saveToInbox } from "../inbox";
+import { BoardError, boardConfig, boardDigest, createCard, listBoards, patchCard, type BoardInfo } from "./client";
 
 const MAX_TEXT = 4000;
 const MAX_CALLBACK_BYTES = 64;
@@ -45,6 +45,30 @@ async function boardsOrEmpty(ctx: Ctx, cfg: { url: string; token: string }): Pro
   }
 }
 
+const FLUSH_BATCH = 10;
+const DOING_MAX = 5;
+
+async function boardSection(ctx: Ctx): Promise<Section | null> {
+  const cfg = await boardConfig(ctx);
+  if (!cfg) return null;
+  const heading = "🗂 Board";
+  try {
+    const d = await boardDigest(ctx, cfg);
+    const lines: string[] = [];
+    if (d.doing.length) {
+      const more = d.doing.length > DOING_MAX ? ` +${d.doing.length - DOING_MAX} more` : "";
+      lines.push(`Doing: ${d.doing.slice(0, DOING_MAX).map((c) => c.title).join(", ")}${more}`);
+    }
+    const todo = d.todo.filter((t) => t.count > 0);
+    if (todo.length) lines.push(`To do: ${todo.map((t) => `${t.board} ${t.count}`).join(" · ")}`);
+    return { heading, lines: lines.length ? lines : ["nothing in progress"] };
+  } catch (e) {
+    if (!(e instanceof BoardError)) throw e;
+    ctx.log(`board digest failed: ${e.message}`);
+    return { heading, lines: ["⚠️ board unreachable"] };
+  }
+}
+
 export const boardModule: Module = {
   id: "board",
   title: "Board",
@@ -54,6 +78,33 @@ export const boardModule: Module = {
     { key: "url", label: "Board URL", type: "url", help: "Your board's address, e.g. https://board.<you>.workers.dev" },
     { key: "token", label: "Board token", type: "secret" },
   ],
+  schedules: [{ id: "flush", every: 5 }],
+  async runSchedule(ctx, id) {
+    if (id !== "flush") return;
+    const cfg = await boardConfig(ctx);
+    if (!cfg) return;
+    for (const note of await pendingInbox(ctx.env.DB, FLUSH_BATCH)) {
+      try {
+        await createCard(ctx, cfg, { text: note.text, source: "telegram", external_id: `daybot-inbox:${note.id}` });
+      } catch (e) {
+        if (!(e instanceof BoardError)) throw e;
+        ctx.log(`board flush stopped: ${e.message}`);
+        return;
+      }
+      await markForwarded(ctx.env.DB, [note.id], ctx.now);
+    }
+  },
+  commands: [{
+    name: "board",
+    description: "What's on your board",
+    async run(ctx) {
+      const cfg = await boardConfig(ctx);
+      const s = cfg ? await boardSection(ctx) : null;
+      if (!cfg || !s) return void (await sendSafe(ctx, { text: "Board isn't set up yet — add its URL and token on the setup page." }));
+      await sendSafe(ctx, { sections: [{ heading: s.heading, lines: s.lines }], buttons: [[{ label: "Open board", url: `${cfg.url}/b/ideas` }]] });
+    },
+  }],
+  digest: boardSection,
   async onText(ctx, text) {
     const t = text.trim().slice(0, MAX_TEXT);
     if (!t) return;
