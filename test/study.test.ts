@@ -289,7 +289,7 @@ describe("study: when everything has been sent", () => {
 
 describe("study: /study", () => {
   it("is registered as a command", () => {
-    expect(makeStudyModule(FX).commands!.map((c) => c.name)).toEqual(["study"]);
+    expect(makeStudyModule(FX).commands!.map((c) => c.name)).toEqual(["study", "almanac"]);
   });
 
   it("on a Sunday it still alternates dsa and design, then falls back to read", async () => {
@@ -401,5 +401,33 @@ describe("study: Almanac topic", () => {
     expect(f.calls).toHaveLength(0);
     expect(t.sent[0]!.text).not.toContain("Almanac");
     expect(almanacBtn()).toHaveLength(0);
+  });
+});
+
+describe("/almanac", () => {
+  const API = "https://almanac-learn.vercel.app/api/public/daily-subject";
+  async function run(fetch: typeof globalThis.fetch) {
+    const ctx = await buildCtx(e, testDeps({ now: fixedClock(MON_0830), transport: t, fetch }));
+    const cmd = makeStudyModule(FX).commands!.find((c) => c.name === "almanac")!;
+    await cmd.run(ctx, "");
+    return t.sent.at(-1)!;
+  }
+  it("sends today's subject in full, escaped, with only http(s) source links", async () => {
+    const subject = {
+      title: "Raft <consensus>", category: "Systems", difficulty: "hard", estimatedMinutes: 25, description: "Logs & leaders",
+      sources: [{ label: "Wikipedia", url: "https://en.wikipedia.org/wiki/Raft" }, { label: "Bad", url: "javascript:alert(1)" }],
+    };
+    const m = await run(fakeFetch({ [`GET ${API}`]: () => json({ date: "2026-12-07", subject }) }));
+    expect(m.text).toContain("<b>Raft &lt;consensus&gt;</b>");
+    expect(m.text).toContain("Systems · hard · 25 min");
+    expect(m.text).toContain("Logs &amp; leaders");
+    expect(m.text).toContain('<a href="https://en.wikipedia.org/wiki/Raft">Wikipedia</a>');
+    expect(m.text).not.toContain("javascript:");
+    expect(m.buttons).toEqual([[{ label: "📖 Open Almanac", url: "https://almanac-learn.vercel.app/dashboard" }]]);
+  });
+  it("on failure says so and still offers the dashboard", async () => {
+    const m = await run(fakeFetch({ [`GET ${API}`]: () => new Response("nope", { status: 404 }) }));
+    expect(m.text).toContain("Couldn't fetch");
+    expect(m.buttons![0]![0]!.label).toBe("📖 Open Almanac");
   });
 });

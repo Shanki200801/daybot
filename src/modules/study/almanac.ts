@@ -1,3 +1,4 @@
+import type { OutMessage } from "tgnotify/core";
 import type { Ctx } from "../../core/module";
 import { esc } from "../../web/html";
 
@@ -26,8 +27,27 @@ export const utcDate = (d: Date) => d.toISOString().slice(0, 10);
 
 export const almanacEnabled = async (ctx: Ctx) => (await ctx.setting("study", "almanac")) !== "off";
 
-/** Today's Almanac topic as an HTML line, or null on any failure (logged). Never throws. */
-export async function almanacLine(ctx: Ctx): Promise<string | null> {
+export interface AlmanacDetail extends AlmanacSubject { difficulty: string | null; description: string | null; sources: { label: string; url: string }[] }
+
+const MAX_DESC = 600;
+
+/** The extra fields /almanac shows: optional, capped, and http(s)-only links. */
+function parseDetail(body: unknown, base: AlmanacSubject): AlmanacDetail {
+  const s = (body as { subject?: Record<string, unknown> }).subject!;
+  const sources = (Array.isArray(s.sources) ? s.sources : [])
+    .filter((x): x is { label: string; url: string } => !!x && typeof x === "object" && text((x as any).label) && typeof (x as any).url === "string" && /^https?:\/\/[^\s"'<>]+$/.test((x as any).url))
+    .slice(0, 4)
+    .map((x) => ({ label: x.label.trim().slice(0, 40), url: x.url }));
+  return {
+    ...base,
+    difficulty: text(s.difficulty) ? s.difficulty.trim().slice(0, 30) : null,
+    description: text(s.description) ? s.description.trim().slice(0, MAX_DESC) : null,
+    sources,
+  };
+}
+
+/** Today's subject, or null on any failure (logged). Never throws. */
+export async function fetchSubject(ctx: Ctx): Promise<AlmanacDetail | null> {
   try {
     const res = await ctx.deps.fetch(`${ALMANAC_BASE}/api/public/daily-subject?date=${utcDate(ctx.now)}`, {
       headers: { accept: "application/json" },
@@ -37,14 +57,33 @@ export async function almanacLine(ctx: Ctx): Promise<string | null> {
       ctx.log(`study: almanac HTTP ${res.status}`);
       return null;
     }
-    const subject = parseSubject(await res.json());
+    const body = await res.json();
+    const subject = parseSubject(body);
     if (!subject) {
       ctx.log("study: almanac bad response shape");
       return null;
     }
-    return `📖 Almanac today: ${esc(subject.title)} · ${esc(subject.category)} · ${subject.estimatedMinutes} min`;
+    return parseDetail(body, subject);
   } catch (err) {
     ctx.log(`study: almanac ${err instanceof Error ? err.name : "error"}`);
     return null;
   }
+}
+
+/** Today's Almanac topic as an HTML line, or null on any failure. */
+export async function almanacLine(ctx: Ctx): Promise<string | null> {
+  const s = await fetchSubject(ctx);
+  return s ? `📖 Almanac today: ${esc(s.title)} · ${esc(s.category)} · ${s.estimatedMinutes} min` : null;
+}
+
+/** The /almanac reply: today's subject in full, or a short apology; always with the dashboard button. */
+export async function almanacMessage(ctx: Ctx): Promise<OutMessage> {
+  const buttons = [[{ label: "📖 Open Almanac", url: ALMANAC_DASHBOARD }]];
+  const s = await fetchSubject(ctx);
+  if (!s) return { html: true, title: "📖 Almanac", text: "Couldn't fetch today's subject right now.", buttons };
+  const meta = [esc(s.category), s.difficulty ? esc(s.difficulty) : null, `${s.estimatedMinutes} min`].filter(Boolean).join(" · ");
+  const lines = [`<b>${esc(s.title)}</b>`, meta];
+  if (s.description) lines.push("", esc(s.description));
+  if (s.sources.length) lines.push("", s.sources.map((x) => `<a href="${esc(x.url)}">${esc(x.label)}</a>`).join(" · "));
+  return { html: true, title: "📖 Almanac today", text: lines.join("\n"), buttons };
 }

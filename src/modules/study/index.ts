@@ -4,7 +4,7 @@ import type { Ctx, Module } from "../../core/module";
 import { safeUrl, sendSafe } from "../../core/send";
 import { addDays, localParts } from "../../core/time";
 import { esc } from "../../web/html";
-import { ALMANAC_DASHBOARD, almanacEnabled, almanacLine } from "./almanac";
+import { ALMANAC_DASHBOARD, almanacEnabled, almanacLine, almanacMessage } from "./almanac";
 import { AGAIN_DAYS, TRACK_LABEL, clearReviews, dueReviews, loadProgress, markSent, pickLesson, setStatus } from "./data";
 import { LESSONS } from "./lessons.gen";
 import type { Lesson } from "./types";
@@ -126,7 +126,10 @@ export function makeStudyModule(lessons: readonly Lesson[] = LESSONS): Module {
     async runSchedule(ctx, id) {
       if (id === "send") await deliver(ctx, lessons, "morning");
     },
-    commands: [{ name: "study", description: "Send the next study lesson now", run: (ctx) => deliver(ctx, lessons, "now") }],
+    commands: [
+      { name: "study", description: "Send the next study lesson now", run: (ctx) => deliver(ctx, lessons, "now") },
+      { name: "almanac", description: "Today's Almanac subject", run: async (ctx) => void (await sendSafe(ctx, await almanacMessage(ctx))) },
+    ],
     actions: { got: mark("got"), again: mark("again") },
   };
 }
