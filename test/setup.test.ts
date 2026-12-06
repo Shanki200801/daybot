@@ -104,6 +104,13 @@ describe("setup page", () => {
 });
 
 describe("setup page safety", () => {
+  it("saving a new timezone rebases today's daily run records", async () => {
+    await e.DB.exec("DELETE FROM schedule_runs;");
+    await e.DB.prepare("INSERT INTO schedule_runs (module, schedule, slot, at, done, attempts) VALUES ('digest', 'morning', '2026-12-06', 1, 1, 1)").run();
+    expect((await post({ module: "core", timezone: "America/Los_Angeles" })).status).toBe(303); // 16:15 on 5 Dec there
+    expect((await e.DB.prepare("SELECT COUNT(*) AS n FROM schedule_runs").first<{ n: number }>())?.n).toBe(0);
+  });
+
   it("saving does not overwrite a value that changed since the page loaded; a value you edited is saved", async () => {
     await store().set("github", "personal_login", "alice");
     expect(await (await get()).text()).toContain('name="orig.personal_login" value="alice"');
