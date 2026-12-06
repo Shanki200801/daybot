@@ -22,6 +22,13 @@ async function waiting(ctx: Ctx): Promise<number> {
   return (await ctx.env.DB.prepare("SELECT COUNT(*) AS n FROM inbox WHERE forwarded_at IS NULL").first<{ n: number }>())?.n ?? 0;
 }
 
+/** Stores a note and returns how many are waiting. Empty text is ignored (returns the current count). */
+export async function saveToInbox(ctx: Ctx, text: string): Promise<number> {
+  const t = text.trim().slice(0, MAX_TEXT);
+  if (t) await ctx.env.DB.prepare("INSERT INTO inbox (text, created_at) VALUES (?, ?)").bind(t, ctx.now.getTime()).run();
+  return waiting(ctx);
+}
+
 /** Anything typed to the bot that isn't a command. Kept here until the board is connected. */
 export const inboxModule: Module = {
   id: "inbox",
@@ -42,8 +49,7 @@ export const inboxModule: Module = {
   async onText(ctx, text) {
     const t = text.trim().slice(0, MAX_TEXT);
     if (!t) return;
-    await ctx.env.DB.prepare("INSERT INTO inbox (text, created_at) VALUES (?, ?)").bind(t, ctx.now.getTime()).run();
-    await sendSafe(ctx, { text: `📥 Saved to your inbox (${await waiting(ctx)} waiting).` });
+    await sendSafe(ctx, { text: `📥 Saved to your inbox (${await saveToInbox(ctx, t)} waiting).` });
   },
   async digest(ctx) {
     const n = await waiting(ctx);
