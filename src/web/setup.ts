@@ -1,16 +1,14 @@
 import { requireOwner } from "../auth/google";
-import { cookieValue, SESSION_COOKIE } from "../auth/session";
 import { connectTelegram } from "../chat/telegram";
-import { hmac, safeEqual } from "../core/crypto";
 import { buildCtx, DEFAULT_TZ } from "../core/ctx";
 import type { Ctx, FieldSpec, Module } from "../core/module";
 import { modules as registered } from "../core/registry";
 import { rebaseDailyRuns } from "../core/scheduler";
 import type { Deps, Env } from "../env";
+import { csrfOk, csrfToken } from "./csrf";
 import { esc, page } from "./html";
 
-/** Bound to the sign-in session cookie, so it changes with every sign-in and dies with the session. */
-export const csrfToken = (env: Env, req: Request) => hmac(env.SESSION_SECRET, `csrf:${cookieValue(req, SESSION_COOKIE) ?? ""}`);
+export { csrfToken } from "./csrf";
 
 const validTz = (tz: string) => { try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; } };
 
@@ -23,7 +21,7 @@ export async function getSetup(req: Request, env: Env, deps: Deps, mods: Module[
   const hidden = `<input type="hidden" name="csrf" value="${esc(csrf)}">`;
 
   const parts: string[] = [
-    `<nav><a href="/board">Board</a><a href="/logout">Sign out</a></nav><h1>daybot setup</h1>`,
+    `<nav><a href="/study">Study</a><a href="/board">Board</a><a href="/logout">Sign out</a></nav><h1>daybot setup</h1>`,
     notice ? `<p class="err">${esc(notice.error)}</p>` : saved ? `<p class="ok">Saved ✓ (${esc(saved)})</p>` : "",
     await chatCard(ctx, hidden),
     `<form method="post" class="card"><h2>General</h2>${hidden}<input type="hidden" name="module" value="core">
@@ -103,7 +101,7 @@ export async function postSetup(req: Request, env: Env, deps: Deps, mods: Module
   if (owner instanceof Response) return owner;
   const form = await req.formData();
   const csrf = String(form.get("csrf") ?? "");
-  if (!csrf || !safeEqual(csrf, await csrfToken(env, req))) return page("daybot", "<p>Form expired. Reload the setup page and try again.</p>", 403);
+  if (!(await csrfOk(env, req, csrf))) return page("daybot", "<p>Form expired. Reload the setup page and try again.</p>", 403);
 
   const ctx = await buildCtx(env, { ...deps, transport: deps.transport ?? quiet });
   const str = (k: string) => String(form.get(k) ?? "").trim();
