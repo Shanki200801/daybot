@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { connectTelegram, handleTelegramWebhook } from "../src/chat/telegram";
+import { connectTelegram, handleTelegramWebhook, syncCommands } from "../src/chat/telegram";
 import type { Module } from "../src/core/module";
+import { buildCtx } from "../src/core/ctx";
 import { Store } from "../src/core/store";
 import { FakeTransport, fakeFetch, fixedClock, json, testDeps, testEnv } from "./helpers";
 
@@ -157,5 +158,61 @@ describe("webhook", () => {
     expect(help.t.sent[0].text).toContain("/lc");
     const txt = await hook(update("buy milk"));
     expect(txt.t.sent[0].text).toBe("I only understand commands right now. Send /help.");
+  });
+});
+
+describe("syncCommands", () => {
+  const mod = (names: string[]): Module[] => [{
+    id: "m", title: "M", settings: [], enabledByDefault: true,
+    commands: names.map((name) => ({ name, description: name, run: async () => {} })),
+  }];
+  const setCalls = (f: ReturnType<typeof tgApi>) => f.calls.filter((c) => c.url.endsWith("/setMyCommands"));
+  const ctxFor = (f: ReturnType<typeof tgApi>) => buildCtx(e, testDeps({ fetch: f, transport: new FakeTransport(), now: fixedClock(T0) }));
+
+  it("changed command list → one setMyCommands call; unchanged → none", async () => {
+    await seedSecrets();
+    const f = tgApi();
+    const ctx = await ctxFor(f);
+    expect(await syncCommands(ctx, mod(["a"]))).toBe(true);
+    expect(await syncCommands(ctx, mod(["a"]))).toBe(false);
+    expect(setCalls(f)).toHaveLength(1);
+    expect(await syncCommands(ctx, mod(["a", "b"]))).toBe(true);
+    expect(setCalls(f)).toHaveLength(2);
+  });
+
+  it("not connected → no call, false", async () => {
+    const f = tgApi();
+    expect(await syncCommands(await ctxFor(f), mod(["a"]))).toBe(false);
+    expect(f.calls).toEqual([]);
+  });
+
+  it("setMyCommands failure → hash not stored, next call retries, token not logged", async () => {
+    await seedSecrets();
+    let fail = true;
+    const f = tgApi({ [`POST https://api.telegram.org/bot${TOKEN}/setMyCommands`]: () => fail ? json({ ok: false, description: "boom" }, 500) : json({ ok: true, result: true }) });
+    const logs: string[] = [];
+    const ctx = { ...(await ctxFor(f)), log: (m: string) => { logs.push(m); } };
+    expect(await syncCommands(ctx, mod(["a"]))).toBe(false);
+    expect(await store().kvGet("tg:commands", new Date(T0))).toBeNull();
+    expect(logs.join("\n")).not.toContain(TOKEN);
+    fail = false;
+    expect(await syncCommands(ctx, mod(["a"]))).toBe(true);
+    expect(setCalls(f)).toHaveLength(2);
+  });
+
+  it("connectTelegram stores the hash so the first sync is a no-op", async () => {
+    const f = tgApi();
+    await connectTelegram(e, testDeps({ fetch: f }), store(), TOKEN, "https://daybot.test", mod(["a"]));
+    expect(await syncCommands(await ctxFor(f), mod(["a"]))).toBe(false);
+    expect(setCalls(f)).toHaveLength(1);
+  });
+
+  it("/help syncs once after a command list change", async () => {
+    await seedSecrets();
+    await store().set("telegram", "chat_id", "42");
+    const f = tgApi();
+    const run = () => handleTelegramWebhook(update("/help"), e, testDeps({ fetch: f, transport: new FakeTransport(), now: fixedClock(T0) }), mod(["a"]));
+    await run(); await run();
+    expect(setCalls(f)).toHaveLength(1);
   });
 });
