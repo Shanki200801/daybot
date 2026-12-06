@@ -10,6 +10,8 @@ export interface Activity {
   issues: string[];
   comments: number;
   repos: string[];
+  /** "repo: first line of the commit message", own commits on pushed branches (for the AI line only). */
+  commits: string[];
 }
 
 /** 401/403 from GitHub: the token is wrong, expired or lacks access. */
@@ -21,12 +23,15 @@ const PER_PAGE = 100;
 const MAX_PAGES = 3;
 /** PR title lookups per account; Workers' free plan allows 50 subrequests per invocation in total. */
 const MAX_TITLES = 3;
+/** Commit-list lookups per account (one per pushed repo/branch) and messages per lookup. No diffs: small bodies. */
+const MAX_COMMIT_LOOKUPS = 3;
+const COMMITS_PER_LOOKUP = 5;
 
 interface GhEvent { type: string; created_at: string; repo?: { name?: string }; payload?: any }
 
 /**
  * Yesterday's activity from the Events API. Events arrive unordered, PushEvent no longer carries
- * commit counts (so we count pushes; the compare API's bodies are too big for the CPU budget)
+ * commits (so we count pushes, and read commit messages from the small commits-list API)
  * and PR payloads may lack titles (looked up within a small budget).
  */
 export async function fetchActivity(deps: Deps, login: string, token: string, range: { start: Date; end: Date }): Promise<Activity> {
@@ -62,7 +67,7 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
   }
   inRange.sort((x, y) => Date.parse(x.created_at) - Date.parse(y.created_at));
 
-  const a: Activity = { pushes: [], prsOpened: [], prsMerged: [], reviews: [], issues: [], comments: 0, repos: [] };
+  const a: Activity = { pushes: [], prsOpened: [], prsMerged: [], reviews: [], issues: [], comments: 0, repos: [], commits: [] };
   const repos = new Set<string>();
   let titles = 0;
   const titleCache = new Map<string, string>();
@@ -115,6 +120,18 @@ export async function fetchActivity(deps: Deps, login: string, token: string, ra
     repos.add(repo);
   }
   a.repos = [...repos];
+
+  // PushEvent no longer lists commits; the commits API (no file diffs) gives yesterday's messages.
+  for (const p of a.pushes.slice(0, MAX_COMMIT_LOOKUPS)) {
+    const q = new URLSearchParams({ sha: p.branch, author: login, since: range.start.toISOString(), until: range.end.toISOString(), per_page: String(COMMITS_PER_LOOKUP) });
+    const list = await soft(`https://api.github.com/repos/${p.repo}/commits?${q}`);
+    if (!Array.isArray(list)) continue;
+    const short = p.repo.split("/")[1] ?? p.repo;
+    for (const c of list) {
+      const first = String(c?.commit?.message ?? "").split("\n")[0].trim().slice(0, 100);
+      if (first) a.commits.push(`${short}: ${first}`);
+    }
+  }
   return a;
 }
 
@@ -137,7 +154,7 @@ export function countsLine(a: Activity): string {
   return parts.join(" · ");
 }
 
-const SYSTEM = "You get the titles of a developer's pull requests, reviews and issues from yesterday. "
+const SYSTEM = "You get a developer's commit messages and the titles of their pull requests, reviews and issues from yesterday. "
   + "Write ONE short plain-text line (max 15 words) saying what the work was about. "
   + "No numbers or counts (they are shown separately), no markdown, no emojis, no preamble.";
 
@@ -145,7 +162,7 @@ const SYSTEM = "You get the titles of a developer's pull requests, reviews and i
 export async function summarize(ctx: Ctx, kind: "work" | "personal", a: Activity): Promise<string[]> {
   if (isQuiet(a)) return ["quiet day"];
   const counts = countsLine(a);
-  const titles = { opened: a.prsOpened, merged: a.prsMerged, reviewed: a.reviews, issues: a.issues };
+  const titles = { commits: a.commits, opened: a.prsOpened, merged: a.prsMerged, reviewed: a.reviews, issues: a.issues };
   if (!Object.values(titles).some((t) => t.length)) return [counts];
   const out = await ctx.ai.complete(SYSTEM, JSON.stringify({ account: kind, repos: a.repos, ...titles }), { maxTokens: 60 });
   const line = (out ?? "").split("\n").map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, "").trim()).find(Boolean);

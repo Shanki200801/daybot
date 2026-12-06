@@ -46,6 +46,26 @@ describe("fetchActivity", () => {
     expect(f.calls[0].headers.get("user-agent")).toBe("daybot");
   });
 
+  it("fetches yesterday's commit messages for pushed branches: first lines, own commits, small pages", async () => {
+    const commits = (msgs: string[]) => () => json(msgs.map((m) => ({ commit: { message: m } })));
+    const f = fakeFetch({
+      [PERSONAL]: () => json(events), ...extras,
+      "GET https://api.github.com/repos/octo-personal/notes/commits": commits(["Add reading list\n\nlong body", "Fix typo"]),
+      "GET https://api.github.com/repos/octo-personal/daybot/commits": commits(["feat: idea board"]),
+    });
+    const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
+    expect(a.commits).toEqual(["notes: Add reading list", "notes: Fix typo", "daybot: feat: idea board"]);
+    const q = new URL(f.calls.find((c) => c.url.includes("/notes/commits"))!.url).searchParams;
+    expect(Object.fromEntries(q)).toEqual({ sha: "main", author: "octo-personal", since: yesterday.start.toISOString(), until: yesterday.end.toISOString(), per_page: "5" });
+  });
+
+  it("a failed commit lookup leaves the counts intact", async () => {
+    const f = fakeFetch({ [PERSONAL]: () => json(events), ...extras });
+    const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
+    expect(a.commits).toEqual([]);
+    expect(a.pushes).toHaveLength(2);
+  });
+
   it("a PR title lookup failure keeps the number", async () => {
     const f = fakeFetch({ [PERSONAL]: () => json(events), "GET https://api.github.com/repos/octo-personal/tgnotify/pulls/2": () => json({}, 404) });
     const a = await fetchActivity(testDeps({ fetch: f }), "octo-personal", "tok", yesterday);
@@ -67,8 +87,8 @@ describe("fetchActivity", () => {
   });
 
   it("countsLine", () => {
-    expect(countsLine({ pushes: [], prsOpened: [], prsMerged: [], reviews: [], issues: [], comments: 0, repos: [] })).toBe("quiet day");
-    expect(countsLine({ pushes: [{ repo: "a/x", pushes: 4, branch: "main" }, { repo: "a/y", pushes: 3, branch: "dev" }], prsOpened: [], prsMerged: ["#1 t"], reviews: ["a", "b", "c"], issues: [], comments: 0, repos: ["a/x", "a/y"] }))
+    expect(countsLine({ pushes: [], prsOpened: [], prsMerged: [], reviews: [], issues: [], comments: 0, repos: [], commits: [] })).toBe("quiet day");
+    expect(countsLine({ pushes: [{ repo: "a/x", pushes: 4, branch: "main" }, { repo: "a/y", pushes: 3, branch: "dev" }], prsOpened: [], prsMerged: ["#1 t"], reviews: ["a", "b", "c"], issues: [], comments: 0, repos: ["a/x", "a/y"], commits: [] }))
       .toBe("7 pushes to 2 repos · 1 PR merged · 3 reviews");
   });
 });
@@ -84,11 +104,17 @@ describe("github digest", () => {
     expect(s[0].lines).toEqual(["2 pushes to 2 repos · 1 PR opened · 1 PR merged · 1 review · 1 issue · 1 comment", "Shipped the messaging SDK"]);
   });
 
-  it("pushes only: no titles to describe, so counts only and no AI call", async () => {
+  it("pushes only: AI describes the commit messages; without messages, counts only and no AI call", async () => {
     const pushesOnly = (events as { type: string }[]).filter((ev) => ev.type === "PushEvent");
-    const ctx = await ctxWith({ [PERSONAL]: () => json(pushesOnly), ...extras });
+    const base = await ctxWith({ [PERSONAL]: () => json(pushesOnly), "GET https://api.github.com/repos/octo-personal/notes/commits": () => json([{ commit: { message: "Add reading list" } }]) });
+    const seen: string[] = [];
+    const withMsgs = (await githubModule.digest!({ ...base, ai: { complete: async (_s, u) => { seen.push(u); return "Started a reading list"; } } })) as Section[];
+    expect(withMsgs[0].lines).toEqual(["2 pushes to 2 repos", "Started a reading list"]);
+    expect(seen[0]).toContain("notes: Add reading list");
+
     let calls = 0;
-    const s = (await githubModule.digest!({ ...ctx, ai: { complete: async () => { calls++; return "with 1 commit"; } } })) as Section[];
+    const bare = await ctxWith({ [PERSONAL]: () => json(pushesOnly) });
+    const s = (await githubModule.digest!({ ...bare, ai: { complete: async () => { calls++; return "x"; } } })) as Section[];
     expect(s[0].lines).toEqual(["2 pushes to 2 repos"]);
     expect(calls).toBe(0);
   });
