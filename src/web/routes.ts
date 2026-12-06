@@ -1,3 +1,4 @@
+import { iconAsset } from "./icons";
 import { handleTelegramWebhook } from "../chat/telegram";
 import { authUrl, exchangeCode, isOwner, requireOwner, userEmail } from "../auth/google";
 import { clearSessionCookie, cookieValue, makeSessionCookie } from "../auth/session";
@@ -15,6 +16,8 @@ export async function handleFetch(req: Request, env: Env, deps: Deps): Promise<R
   const url = new URL(req.url);
   const path = url.pathname;
 
+  const icon = iconAsset(path, req.method);
+  if (icon) return icon;
   if (path === "/health") return new Response("ok");
 
   if (path === "/tg/webhook" && req.method === "POST") return handleTelegramWebhook(req, env, deps);

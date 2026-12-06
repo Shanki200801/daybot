@@ -87,7 +87,10 @@ describe("study archive", () => {
   it("isn't a third-party page: no scripts, images or stylesheets; strict CSP", async () => {
     const r = await get("/study");
     const html = await r.text();
-    expect(html).not.toMatch(/<(script|img|link|iframe)\b/i);
+    // Only same-site icon links are allowed.
+    const rest = html.replace(/<link rel="(icon|apple-touch-icon)" href="\/[^"]*"[^>]*>/g, "");
+    expect(rest).not.toMatch(/<(script|img|link|iframe)\b/i);
+    expect(r.headers.get("content-security-policy")).toContain("img-src 'self'");
     expect(r.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect(r.headers.get("x-frame-options")).toBe("DENY");
   });

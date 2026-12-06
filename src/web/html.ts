@@ -1,3 +1,4 @@
+import { ICON_HEAD } from "./icons";
 /** Minimal HTML layout and escaping for the owner's pages. */
 
 export function esc(s: string): string {
@@ -18,7 +19,7 @@ nav{display:flex;gap:1rem;justify-content:flex-end}`;
 
 /** `body` must already be escaped HTML; `css` is trusted, constant page styling. */
 export function page(title: string, body: string, status = 200, headers: HeadersInit = {}, css = ""): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${STYLE}${css}</style></head><body>${body}</body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_HEAD}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>${STYLE}${css}</style></head><body>${body}</body></html>`;
   const h = new Headers(headers);
   h.set("content-type", "text/html; charset=utf-8");
   h.set("x-frame-options", "DENY");
