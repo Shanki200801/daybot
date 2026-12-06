@@ -1,4 +1,5 @@
 import { requireOwner } from "../auth/google";
+import { cookieValue, SESSION_COOKIE } from "../auth/session";
 import { connectTelegram } from "../chat/telegram";
 import { hmac, safeEqual } from "../core/crypto";
 import { buildCtx, DEFAULT_TZ } from "../core/ctx";
@@ -7,7 +8,8 @@ import { modules as registered } from "../core/registry";
 import type { Deps, Env } from "../env";
 import { esc, page } from "./html";
 
-export const csrfToken = (env: Env, email: string) => hmac(env.SESSION_SECRET, `csrf:${email.toLowerCase()}`);
+/** Bound to the sign-in session cookie, so it changes with every sign-in and dies with the session. */
+export const csrfToken = (env: Env, req: Request) => hmac(env.SESSION_SECRET, `csrf:${cookieValue(req, SESSION_COOKIE) ?? ""}`);
 
 const validTz = (tz: string) => { try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return true; } catch { return false; } };
 
@@ -15,7 +17,7 @@ export async function getSetup(req: Request, env: Env, deps: Deps, mods: Module[
   const owner = await requireOwner(req, env, deps);
   if (owner instanceof Response) return owner;
   const ctx = await buildCtx(env, { ...deps, transport: deps.transport ?? quiet });
-  const csrf = await csrfToken(env, owner.email);
+  const csrf = await csrfToken(env, req);
   const saved = new URL(req.url).searchParams.get("saved");
   const hidden = `<input type="hidden" name="csrf" value="${esc(csrf)}">`;
 
@@ -64,21 +66,31 @@ async function field(ctx: Ctx, mod: string, f: FieldSpec): Promise<string> {
   const help = "help" in f && f.help ? `<small>${esc(f.help)}</small>` : "";
   if (f.type === "secret") {
     const has = await ctx.store.hasSecret(`${mod}.${f.key}`);
-    return `<label>${esc(f.label)} <input type="password" name="${name}" autocomplete="off" placeholder="${has ? "•••• saved" : ""}">${help}</label>`;
+    const clear = has ? `<label class="inline"><input type="checkbox" name="clear.${name}"> Remove saved ${esc(f.label.toLowerCase())}</label>` : "";
+    return `<label>${esc(f.label)} <input type="password" name="${name}" autocomplete="off" placeholder="${has ? "•••• saved" : ""}">${help}</label>${clear}`;
   }
   const v = await ctx.setting(mod, f.key);
+  // What the page showed: on save, an untouched field is not written back over a newer value.
+  const orig = `<input type="hidden" name="orig.${name}" value="${esc(v)}">`;
   if (f.type === "toggle") return `<label class="inline"><input type="checkbox" name="${name}" ${v === "on" ? "checked" : ""}> ${esc(f.label)}</label>${help}`;
   if (f.type === "select") {
     const opts = f.options.map((o) => `<option ${o === v ? "selected" : ""}>${esc(o)}</option>`).join("");
-    return `<label>${esc(f.label)} <select name="${name}">${opts}</select>${help}</label>`;
+    return `<label>${esc(f.label)} <select name="${name}">${opts}</select>${help}</label>${orig}`;
   }
-  if (f.type === "textarea") return `<label>${esc(f.label)} <textarea name="${name}" rows="4">${esc(v)}</textarea>${help}</label>`;
-  return `<label>${esc(f.label)} <input type="${f.type}" name="${name}" value="${esc(v)}">${help}</label>`;
+  if (f.type === "textarea") return `<label>${esc(f.label)} <textarea name="${name}" rows="4">${esc(v)}</textarea>${help}</label>${orig}`;
+  return `<label>${esc(f.label)} <input type="${f.type}" name="${name}" value="${esc(v)}">${help}</label>${orig}`;
+}
+
+function realDate(v: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
 }
 
 function invalid(f: FieldSpec, v: string): string | null {
   if (!v) return null;
   if (f.type === "time" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) return `${f.label}: use HH:MM (24-hour).`;
+  if (f.type === "date" && !realDate(v)) return `${f.label}: use a date like 2026-12-03.`;
   if (f.type === "number" && !/^-?\d+(\.\d+)?$/.test(v)) return `${f.label}: must be a number.`;
   if (f.type === "url" && !/^https?:\/\//i.test(v)) return `${f.label}: must start with https://`;
   if (f.type === "select" && !f.options.includes(v)) return `${f.label}: pick one of the options.`;
@@ -90,7 +102,7 @@ export async function postSetup(req: Request, env: Env, deps: Deps, mods: Module
   if (owner instanceof Response) return owner;
   const form = await req.formData();
   const csrf = String(form.get("csrf") ?? "");
-  if (!csrf || !safeEqual(csrf, await csrfToken(env, owner.email))) return page("daybot", "<p>Form expired. Reload the setup page and try again.</p>", 403);
+  if (!csrf || !safeEqual(csrf, await csrfToken(env, req))) return page("daybot", "<p>Form expired. Reload the setup page and try again.</p>", 403);
 
   const ctx = await buildCtx(env, { ...deps, transport: deps.transport ?? quiet });
   const str = (k: string) => String(form.get(k) ?? "").trim();
@@ -137,9 +149,16 @@ export async function postSetup(req: Request, env: Env, deps: Deps, mods: Module
   }
   await ctx.store.set(m.id, "enabled", form.has("enabled") ? "on" : "off");
   for (const f of m.settings) {
-    if (f.type === "secret") await ctx.store.setSecret(`${m.id}.${f.key}`, str(f.key)); // blank keeps the saved secret
-    else if (f.type === "toggle") await ctx.store.set(m.id, f.key, form.has(f.key) ? "on" : "off");
-    else await ctx.store.set(m.id, f.key, f.type === "textarea" ? String(form.get(f.key) ?? "") : str(f.key));
+    if (f.type === "secret") {
+      if (form.has(`clear.${f.key}`)) await ctx.store.deleteSecret(`${m.id}.${f.key}`);
+      else await ctx.store.setSecret(`${m.id}.${f.key}`, str(f.key)); // blank keeps the saved secret
+    } else if (f.type === "toggle") await ctx.store.set(m.id, f.key, form.has(f.key) ? "on" : "off");
+    else {
+      const v = f.type === "textarea" ? String(form.get(f.key) ?? "") : str(f.key);
+      const shown = form.get(`orig.${f.key}`);
+      if (shown !== null && (f.type === "textarea" ? String(shown) : String(shown).trim()) === v) continue; // untouched
+      await ctx.store.set(m.id, f.key, v);
+    }
   }
   return done(m.id);
 }

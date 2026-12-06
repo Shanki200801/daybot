@@ -5,7 +5,7 @@ import type { Store } from "./store";
 
 /** One setup-page field. Secrets are stored encrypted as `${module}.${key}`; others in settings. */
 export type FieldSpec =
-  | { key: string; label: string; type: "text" | "time" | "number" | "url" | "textarea"; default?: string; help?: string }
+  | { key: string; label: string; type: "text" | "time" | "date" | "number" | "url" | "textarea"; default?: string; help?: string }
   | { key: string; label: string; type: "secret"; help?: string }
   | { key: string; label: string; type: "toggle"; default?: "on" | "off"; help?: string }
   | { key: string; label: string; type: "select"; options: string[]; default?: string; help?: string };
