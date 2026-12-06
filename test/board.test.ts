@@ -4,6 +4,7 @@ import { buildCtx } from "../src/core/ctx";
 import type { Ctx } from "../src/core/module";
 import { Store } from "../src/core/store";
 import { boardModule } from "../src/modules/board/index";
+import { saveToInbox } from "../src/modules/inbox";
 import { FakeTransport, fakeFetch, fixedClock, json, testDeps, testEnv } from "./helpers";
 
 const e = testEnv();
@@ -142,5 +143,97 @@ describe("board capture", () => {
     t.edit = async () => { throw new Error("message is not modified"); };
     expect(await boardModule.actions!.mv!(ctx, "c1:b2", action("x"))).toBe("Moved to Home");
     expect(await boardModule.actions!.undo!(ctx, "c1", action("x"))).toBe("Removed");
+  });
+});
+
+const seed = async (...texts: string[]) => { for (const x of texts) await e.DB.prepare("INSERT INTO inbox (text, created_at) VALUES (?, 1)").bind(x).run(); };
+const waitingCount = async () => (await e.DB.prepare("SELECT COUNT(*) AS n FROM inbox WHERE forwarded_at IS NULL").first<{ n: number }>())!.n;
+const cardCard = (title = "t") => ({ ...CARD, title });
+
+describe("board flush", () => {
+  it("flush forwards oldest first with external_id and marks them; stops at first failure", async () => {
+    await seed("one", "two", "three");
+    const ids = (await e.DB.prepare("SELECT id FROM inbox ORDER BY id").all<{ id: number }>()).results.map((r) => r.id);
+    let n = 0;
+    const f = fakeFetch({ [`POST ${URL_}/api/cards`]: () => (++n === 2 ? json({ error: "down" }, 503) : json({ card: CARD, sorted: true }, 201)) });
+    const { ctx } = await ctxWith(f);
+    await boardModule.runSchedule!(ctx, "flush");
+    expect(f.calls).toHaveLength(2);
+    expect(JSON.parse(await f.calls[0]!.text())).toEqual({ text: "one", source: "telegram", external_id: `daybot-inbox:${ids[0]}` });
+    expect(JSON.parse(await f.calls[1]!.text()).text).toBe("two");
+    expect(await waitingCount()).toBe(2);
+    const left = (await e.DB.prepare("SELECT text FROM inbox WHERE forwarded_at IS NULL ORDER BY id").all<{ text: string }>()).results.map((r) => r.text);
+    expect(left).toEqual(["two", "three"]);
+  });
+
+  it("a second flush after a crash between create and mark does not duplicate", async () => {
+    await seed("once");
+    const cards = new Map<string, unknown>();
+    const f = fakeFetch({
+      [`POST ${URL_}/api/cards`]: async (req) => {
+        const b = await req.json() as { external_id: string };
+        if (!cards.has(b.external_id)) cards.set(b.external_id, CARD);
+        return json({ card: CARD, sorted: true }, 201);
+      },
+    });
+    const { ctx } = await ctxWith(f);
+    await boardModule.runSchedule!(ctx, "flush");
+    await e.DB.exec("UPDATE inbox SET forwarded_at = NULL"); // simulate crash before mark
+    await boardModule.runSchedule!(ctx, "flush");
+    expect(f.calls).toHaveLength(2);
+    expect(cards.size).toBe(1);
+    expect(await waitingCount()).toBe(0);
+  });
+
+  it("not configured: flush does nothing and makes no fetch", async () => {
+    await e.DB.exec("DELETE FROM secrets;");
+    await saveToInbox((await ctxWith()).ctx, "keep");
+    const f = fakeFetch({});
+    const { ctx } = await ctxWith(f);
+    await boardModule.runSchedule!(ctx, "flush");
+    expect(f.calls).toHaveLength(0);
+    expect(await waitingCount()).toBe(1);
+  });
+});
+
+describe("board digest + /board", () => {
+  const dig = (doing: unknown[], todo: unknown[]) => ({ [`GET ${URL_}/api/digest`]: () => json({ doing, todo }) });
+
+  it("digest section text", async () => {
+    const { ctx } = await ctxWith(fakeFetch(dig([cardCard("A <b>"), cardCard("B")], [{ board: "Work", count: 3 }, { board: "Home", count: 0 }, { board: "Read", count: 2 }])));
+    expect(await boardModule.digest!(ctx)).toEqual({ heading: "🗂 Board", lines: ["Doing: A <b>, B", "To do: Work 3 · Read 2"] });
+  });
+
+  it("digest caps titles at 5 with +N more", async () => {
+    const doing = ["1", "2", "3", "4", "5", "6", "7"].map(cardCard);
+    const { ctx } = await ctxWith(fakeFetch(dig(doing, [])));
+    expect(await boardModule.digest!(ctx)).toEqual({ heading: "🗂 Board", lines: ["Doing: 1, 2, 3, 4, 5 +2 more"] });
+  });
+
+  it("digest empty → nothing in progress; not configured → null", async () => {
+    const { ctx } = await ctxWith(fakeFetch(dig([], [{ board: "Work", count: 0 }])));
+    expect(await boardModule.digest!(ctx)).toEqual({ heading: "🗂 Board", lines: ["nothing in progress"] });
+    await e.DB.exec("DELETE FROM secrets;");
+    const g = fakeFetch({});
+    expect(await boardModule.digest!((await ctxWith(g)).ctx)).toBeNull();
+    expect(g.calls).toHaveLength(0);
+  });
+
+  it("unreachable digest line", async () => {
+    const { ctx } = await ctxWith(fakeFetch({ [`GET ${URL_}/api/digest`]: () => json({ error: "x" }, 503) }));
+    expect(await boardModule.digest!(ctx)).toEqual({ heading: "🗂 Board", lines: ["⚠️ board unreachable"] });
+  });
+
+  it("/board sends section + Open board button", async () => {
+    const { ctx, t } = await ctxWith(fakeFetch(dig([cardCard("A")], [])));
+    await boardModule.commands![0]!.run(ctx, "");
+    expect(t.sent[0]).toEqual({ sections: [{ heading: "🗂 Board", lines: ["Doing: A"] }], buttons: [[{ label: "Open board", url: `${URL_}/b/ideas` }]] });
+  });
+
+  it("/board not configured → setup hint, no button", async () => {
+    await e.DB.exec("DELETE FROM secrets;");
+    const { ctx, t } = await ctxWith();
+    await boardModule.commands![0]!.run(ctx, "");
+    expect(t.sent[0]).toEqual({ text: "Board isn't set up yet — add its URL and token on the setup page." });
   });
 });
