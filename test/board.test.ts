@@ -227,7 +227,7 @@ describe("board digest + /board", () => {
   it("/board sends section + Open board button", async () => {
     const { ctx, t } = await ctxWith(fakeFetch(dig([cardCard("A")], [])));
     await boardModule.commands![0]!.run(ctx, "");
-    expect(t.sent[0]).toEqual({ sections: [{ heading: "🗂 Board", lines: ["Doing: A"] }], buttons: [[{ label: "Open board", url: `${URL_}/b/ideas` }]] });
+    expect(t.sent[0]).toEqual({ sections: [{ heading: "🗂 Board", lines: ["Doing: A"] }], buttons: [[{ label: "Open board", url: `${URL_}/all` }]] });
   });
 
   it("/board not configured → setup hint, no button", async () => {

@@ -52,7 +52,9 @@ export async function handleFetch(req: Request, env: Env, deps: Deps): Promise<R
     const owner = await requireOwner(req, env, deps);
     if (owner instanceof Response) return owner;
     if (path === "/") return redirect("/setup");
-    return page("daybot board", `<nav><a href="/setup">Setup</a></nav><h1>Board</h1><p class="muted">The idea board arrives in the next release.</p>`);
+    const boardUrl = ((await new Store(env.DB, env.APP_KEY).get("board", "url")) ?? "").trim().replace(/\/+$/, "");
+    if (/^https?:\/\/[^\s"'<>]+$/.test(boardUrl)) return redirect(`${boardUrl}/all`);
+    return page("daybot board", `<nav><a href="/setup">Setup</a></nav><h1>Board</h1><p class="muted">Set the Board URL on the setup page to link your board here.</p>`);
   }
 
   return new Response("Not found", { status: 404 });
