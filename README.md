@@ -58,7 +58,7 @@ npm test && npm run typecheck
 
 - One cron trigger runs every minute, and the scheduler claims each slot in D1, so nothing runs twice.
 - Calendar data is cached for 5 minutes.
-- At most a handful of GitHub Models calls go out per day; quiet days use none.
+- AI summaries use Workers AI on your own account: a handful of calls a day, well inside the free daily allowance. Quiet days use none.
 - If the AI is unavailable, the digest falls back to plain counts.
 
 ## Privacy
@@ -67,5 +67,5 @@ Each daybot instance is private to the person who deploys it. It runs in that pe
 
 - **Google:** daybot asks for your email (to check that you are the owner) and read-only access to the calendars you connect. It reads only today's events, to build your digest and meeting reminders. Nothing is written to your calendars.
 - **Storage:** tokens are encrypted (AES-GCM) in the instance's own D1 database. Today's events are cached for a few minutes. Nothing is sent to the authors of daybot.
-- **Third parties:** your digest goes to your own Telegram chat. If AI summaries are on, GitHub activity counts and titles are sent to GitHub Models under your own token.
+- **Third parties:** your digest goes to your own Telegram chat. If AI summaries are on, GitHub activity counts and titles go to Workers AI in your own Cloudflare account.
 - **Removal:** revoke access at <https://myaccount.google.com/permissions>, or delete the Worker and its D1 database to erase everything.

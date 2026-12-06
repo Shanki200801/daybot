@@ -85,16 +85,7 @@ export async function buildCtx(env: Env, rawDeps: Deps): Promise<Ctx> {
 
   const log = (msg: string) => console.log(redact(msg, seen));
   const aiOn = (await store.get("ai", "enabled")) !== "off";
-  let real: Promise<Ai> | null = null;
-  const ai: Ai = !aiOn ? nullAi : {
-    async complete(system, user, opts) {
-      real ??= (async () => {
-        const token = (await store.getSecret("ai.token")) ?? (await store.getSecret("github.personal_token"));
-        return makeAi(deps, token, (await store.get("ai", "model")) || DEFAULT_MODEL, log);
-      })();
-      return (await real).complete(system, user, opts);
-    },
-  };
+  const ai: Ai = aiOn ? makeAi(deps.ai, (await store.get("ai", "model")) || DEFAULT_MODEL, log) : nullAi;
 
   return {
     env, deps, store, tz, now, local: { date, time }, transport, setting,

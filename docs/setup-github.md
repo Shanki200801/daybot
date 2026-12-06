@@ -1,6 +1,6 @@
-# GitHub setup (activity + AI)
+# GitHub setup (activity)
 
-daybot reads your public and private activity through the Events API. If you choose, it also summarises that activity with **GitHub Models** (free tier).
+daybot reads your public and private activity through the Events API. If AI is on, it summarises that activity with Cloudflare Workers AI in your own account; no extra token is needed.
 
 **Use dedicated, narrow tokens, one per account.** Never paste the token from `gh auth token` or a classic token with broad scopes: those can delete repos and administer orgs, and daybot needs none of that.
 
@@ -10,12 +10,9 @@ Create a **fine-grained token**: <https://github.com/settings/personal-access-to
 
 - Resource owner: your account. Repository access: **All repositories**.
 - Repository permissions: **Metadata: Read-only**, **Contents: Read-only**.
-- Account permissions: **Models: Read-only** (lets daybot use it for AI).
 - Expiry: up to 1 year. daybot warns in the digest ("⚠️ token rejected") once it expires.
 
 Paste it under **GitHub summary → Personal token**, and set **Personal GitHub username**.
-
-The AI section uses this token unless you give it a separate one.
 
 ## Work account
 
@@ -30,7 +27,7 @@ Paste it under **GitHub summary → Work token**, and set **Work GitHub username
 
 ## What gets counted
 
-- Pushes (distinct commits).
+- Pushes. GitHub's events no longer include commit counts, so daybot counts pushes.
 - PRs opened and merged.
 - Reviews.
 - Issues opened and closed.

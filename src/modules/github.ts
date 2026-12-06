@@ -159,7 +159,7 @@ export const githubModule: Module = {
     { key: "work_login", label: "Work GitHub username", type: "text" },
     { key: "work_token", label: "Work token (read-only)", type: "secret", help: "Fine-grained, read-only. See docs/setup-github.md." },
     { key: "personal_login", label: "Personal GitHub username", type: "text" },
-    { key: "personal_token", label: "Personal token", type: "secret", help: "Fine-grained: Contents + Metadata read; add Models: read to use it for AI." },
+    { key: "personal_token", label: "Personal token", type: "secret", help: "Fine-grained, read-only. See docs/setup-github.md." },
   ],
   async digest(ctx) {
     const range = localDayRange(addDays(ctx.local.date, -1), ctx.tz);

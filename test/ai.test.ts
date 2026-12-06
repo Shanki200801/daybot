@@ -1,58 +1,79 @@
 import { describe, expect, it } from "vitest";
-import { makeAi, MODELS_URL } from "../src/ai/models";
-import { fakeFetch, json, testDeps } from "./helpers";
+import { type AiBinding, DEFAULT_MODEL, makeAi } from "../src/ai/models";
+import { buildCtx } from "../src/core/ctx";
+import { testDeps, testEnv } from "./helpers";
 
-const TOKEN = "github_pat_TOPSECRET";
+type Call = { model: string; input: Record<string, unknown> };
 
-function setup(handler: (req: Request) => Response | Promise<Response>, token: string | null = TOKEN) {
-  const f = fakeFetch({ [`POST ${MODELS_URL}`]: handler });
-  const logs: string[] = [];
-  const ai = makeAi(testDeps({ fetch: f }), token, "openai/gpt-4.1-mini", (m) => logs.push(m));
-  return { ai, f, logs };
+function fakeAi(reply: (call: Call) => unknown): AiBinding & { calls: Call[] } {
+  const calls: Call[] = [];
+  return {
+    calls,
+    async run(model: string, input: Record<string, unknown>) {
+      const call = { model, input };
+      calls.push(call);
+      return reply(call);
+    },
+  };
 }
 
-describe("GitHub Models client", () => {
-  it("returns the completion text", async () => {
-    const { ai, f } = setup(() => json({ choices: [{ message: { content: "hello" } }] }));
+function setup(reply: (call: Call) => unknown) {
+  const binding = fakeAi(reply);
+  const logs: string[] = [];
+  const ai = makeAi(binding, "@cf/test/model", (m) => logs.push(m));
+  return { ai, binding, logs };
+}
+
+describe("Workers AI client", () => {
+  it("returns the completion text and sends model, messages and max_tokens", async () => {
+    const { ai, binding } = setup(() => ({ response: "hello" }));
     expect(await ai.complete("sys", "hi")).toBe("hello");
-    const req = f.calls[0];
-    expect(req.headers.get("authorization")).toBe(`Bearer ${TOKEN}`);
-    expect(req.headers.get("x-github-api-version")).toBe("2022-11-28");
-    const body = (await req.json()) as Record<string, unknown>;
-    expect(body.model).toBe("openai/gpt-4.1-mini");
-    expect(body.max_tokens).toBe(300);
-    expect(body.messages).toEqual([{ role: "system", content: "sys" }, { role: "user", content: "hi" }]);
-    expect(body.response_format).toBeUndefined();
+    expect(binding.calls[0].model).toBe("@cf/test/model");
+    expect(binding.calls[0].input.messages).toEqual([{ role: "system", content: "sys" }, { role: "user", content: "hi" }]);
+    expect(binding.calls[0].input.max_tokens).toBe(300);
+    expect(binding.calls[0].input.response_format).toBeUndefined();
   });
 
-  it("json:true sends response_format", async () => {
-    const { ai, f } = setup(() => json({ choices: [{ message: { content: "{}" } }] }));
-    await ai.complete("s", "u", { json: true, maxTokens: 50 });
-    const body = (await f.calls[0].json()) as Record<string, unknown>;
-    expect(body.response_format).toEqual({ type: "json_object" });
-    expect(body.max_tokens).toBe(50);
+  it("json:true asks for a JSON object and returns it as a string, even when the binding parsed it", async () => {
+    const { ai, binding } = setup(() => ({ response: { board: "ideas" } }));
+    expect(await ai.complete("s", "u", { json: true, maxTokens: 50 })).toBe('{"board":"ideas"}');
+    expect(binding.calls[0].input.response_format).toEqual({ type: "json_object" });
+    expect(binding.calls[0].input.max_tokens).toBe(50);
   });
 
-  it("an intercepted 200 text/plain OK is null", async () => {
-    const { ai, logs } = setup(() => new Response("OK", { headers: { "content-type": "text/plain" } }));
-    expect(await ai.complete("s", "u")).toBeNull();
-    expect(logs.length).toBeGreaterThan(0);
+  it("accepts an OpenAI-shaped result", async () => {
+    const { ai } = setup(() => ({ choices: [{ message: { content: "hey" } }] }));
+    expect(await ai.complete("s", "u")).toBe("hey");
   });
 
-  it("401 is null and the log never contains the token", async () => {
-    const { ai, logs } = setup(() => json({ error: { message: `bad credentials ${TOKEN}` } }, 401));
-    expect(await ai.complete("s", "u")).toBeNull();
-    expect(logs.join("\n")).not.toContain(TOKEN);
+  it("an error or an empty answer is null and logged", async () => {
+    const failing = setup(() => { throw new Error("quota exceeded"); });
+    expect(await failing.ai.complete("s", "u")).toBeNull();
+    expect(failing.logs.join("\n")).toContain("quota exceeded");
+    expect(await setup(() => ({ response: "  " })).ai.complete("s", "u")).toBeNull();
+    expect(await setup(() => "OK").ai.complete("s", "u")).toBeNull();
   });
 
-  it("missing content is null; a network error is null", async () => {
-    expect(await setup(() => json({ choices: [] })).ai.complete("s", "u")).toBeNull();
-    expect(await setup(() => { throw new Error(`boom ${TOKEN}`); }).ai.complete("s", "u")).toBeNull();
+  it("no binding: null", async () => {
+    expect(await makeAi(undefined, DEFAULT_MODEL, () => {}).complete("s", "u")).toBeNull();
+  });
+});
+
+describe("ctx.ai", () => {
+  it("uses the Workers AI binding with the configured model and needs no token", async () => {
+    const binding = fakeAi(() => ({ response: "summary" }));
+    const ctx = await buildCtx(testEnv(), testDeps({ ai: binding }));
+    expect(await ctx.ai.complete("s", "u")).toBe("summary");
+    expect(binding.calls[0].model).toBe(DEFAULT_MODEL);
   });
 
-  it("no token: null without calling the network", async () => {
-    const { ai, f } = setup(() => json({}), null);
-    expect(await ai.complete("s", "u")).toBeNull();
-    expect(f.calls).toHaveLength(0);
+  it("AI switched off in setup: no call", async () => {
+    const env = testEnv();
+    await env.DB.prepare("INSERT INTO settings (module, key, value) VALUES ('ai', 'enabled', 'off') ON CONFLICT(module, key) DO UPDATE SET value = 'off'").run();
+    const binding = fakeAi(() => ({ response: "x" }));
+    const ctx = await buildCtx(env, testDeps({ ai: binding }));
+    expect(await ctx.ai.complete("s", "u")).toBeNull();
+    expect(binding.calls).toHaveLength(0);
+    await env.DB.prepare("DELETE FROM settings WHERE module = 'ai'").run();
   });
 });

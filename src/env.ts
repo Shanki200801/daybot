@@ -1,4 +1,5 @@
 import type { Transport } from "tgnotify/core";
+import type { AiBinding } from "./ai/models";
 
 /** Bindings and deploy-time secrets (never in the repo). */
 export interface Env {
@@ -11,6 +12,8 @@ export interface Env {
   /** ≥ 32 chars: signs session cookies and CSRF tokens. */
   SESSION_SECRET: string;
   PUBLIC_URL?: string;
+  /** Workers AI binding: free summaries and classification, no token needed. */
+  AI?: AiBinding;
 }
 
 /** Everything that touches the outside world, injectable for tests. */
@@ -18,9 +21,11 @@ export interface Deps {
   fetch: typeof fetch;
   now: () => Date;
   transport?: Transport;
+  ai?: AiBinding;
 }
 
-export const defaultDeps = (): Deps => ({
+export const defaultDeps = (env?: Env): Deps => ({
   fetch: globalThis.fetch.bind(globalThis),
   now: () => new Date(),
+  ai: env?.AI,
 });
