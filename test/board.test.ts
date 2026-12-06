@@ -95,16 +95,52 @@ describe("board capture", () => {
     expect(t.edits).toHaveLength(0);
   });
 
-  it("every callback_data ≤ 64 bytes", async () => {
-    const card = { ...CARD, id: "c".repeat(20) };
-    const boards = ["a", "b", "c", "d"].map((x) => ({ id: x.repeat(20), name: x }));
+  it("every callback_data ≤ 64 bytes (realistic ids)", async () => {
+    const boards = ["a", "b", "c", "d"].map((x) => ({ id: x.repeat(8), name: x }));
     const { ctx, t } = await ctxWith(fakeFetch({
-      [`POST ${URL_}/api/cards`]: () => json({ card: { ...card, board_id: boards[0]!.id }, sorted: true }, 201),
+      [`POST ${URL_}/api/cards`]: () => json({ card: { ...CARD, id: "k".repeat(8), board_id: boards[0]!.id }, sorted: true }, 201),
       [`GET ${URL_}/api/boards`]: () => json({ boards }),
     }));
     await boardModule.onText!(ctx, "hi");
     const all = t.sent[0]!.buttons!.flat();
-    expect(all.length).toBeGreaterThan(1);
+    expect(all).toHaveLength(4);
     for (const b of all) expect(new TextEncoder().encode((b as { action: string }).action).length).toBeLessThanOrEqual(64);
+  });
+
+  it("drops a move button over 64 bytes, keeps the rest and Undo, and logs it", async () => {
+    const long = "z".repeat(60);
+    const boards = [{ id: "b1", name: "Work" }, { id: "b2", name: "Home" }, { id: long, name: "Long" }];
+    const { ctx, t } = await ctxWith(fakeFetch({
+      [`POST ${URL_}/api/cards`]: () => json({ card: CARD, sorted: true }, 201),
+      [`GET ${URL_}/api/boards`]: () => json({ boards }),
+    }));
+    const logs: string[] = [];
+    ctx.log = (m: string) => { logs.push(m); };
+    await boardModule.onText!(ctx, "hi");
+    const all = t.sent[0]!.buttons!.flat() as { label: string; action: string }[];
+    expect(all.map((b) => b.label)).toEqual(["Home", "↩︎ Undo"]);
+    expect(all.every((b) => new TextEncoder().encode(b.action).length <= 64)).toBe(true);
+    expect(logs).toContain(`board: dropped button over 64 bytes: ${long}`);
+    expect(logs.join("\n")).not.toContain("tok");
+  });
+
+  it("listBoards failure still sends the reply with only Undo", async () => {
+    const { ctx, t } = await ctxWith(fakeFetch({
+      [`POST ${URL_}/api/cards`]: () => json({ card: CARD, sorted: true }, 201),
+      [`GET ${URL_}/api/boards`]: () => json({ error: "x" }, 500),
+    }));
+    await boardModule.onText!(ctx, "hi");
+    expect(t.sent[0]!.text).toBe('💡 Work: "Buy <milk>"');
+    expect(t.sent[0]!.buttons).toEqual([[{ label: "↩︎ Undo", action: "board:undo:c1" }]]);
+  });
+
+  it("a throwing edit after a successful patch still returns the success toast", async () => {
+    const { ctx, t } = await ctxWith(fakeFetch({
+      ...routes(),
+      [`PATCH ${URL_}/api/cards/c1`]: () => json({ card: { ...CARD, board_id: "b2", board: "Home" } }),
+    }));
+    t.edit = async () => { throw new Error("message is not modified"); };
+    expect(await boardModule.actions!.mv!(ctx, "c1:b2", action("x"))).toBe("Moved to Home");
+    expect(await boardModule.actions!.undo!(ctx, "c1", action("x"))).toBe("Removed");
   });
 });

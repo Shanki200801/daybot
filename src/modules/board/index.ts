@@ -1,4 +1,4 @@
-import type { OutButton } from "tgnotify/core";
+import type { MessageRef, OutButton, OutMessage } from "tgnotify/core";
 import type { Ctx, Module } from "../../core/module";
 import { sendSafe } from "../../core/send";
 import { saveToInbox } from "../inbox";
@@ -11,16 +11,30 @@ const UNREACHABLE_TOAST = "Board unreachable — try again";
 const fits = (data: string) => new TextEncoder().encode(data).length <= MAX_CALLBACK_BYTES;
 
 /** One "move" button per other board (two per row), then Undo. Titles/names are escaped by the transport. */
-function buttons(cardId: string, currentBoardId: string, boards: BoardInfo[]): OutButton[][] {
+function buttons(ctx: Ctx, cardId: string, currentBoardId: string, boards: BoardInfo[]): OutButton[][] {
   const moves: OutButton[] = boards
     .filter((b) => b.id !== currentBoardId)
-    .map((b) => ({ label: b.name, action: `board:mv:${cardId}:${b.id}` }))
-    .filter((b) => fits(b.action));
+    .filter((b) => {
+      const ok = fits(`board:mv:${cardId}:${b.id}`);
+      if (!ok) ctx.log(`board: dropped button over 64 bytes: ${b.id}`);
+      return ok;
+    })
+    .map((b) => ({ label: b.name, action: `board:mv:${cardId}:${b.id}` }));
   const rows: OutButton[][] = [];
   for (let i = 0; i < moves.length; i += 2) rows.push(moves.slice(i, i + 2));
   const undo = `board:undo:${cardId}`;
   if (fits(undo)) rows.push([{ label: "↩︎ Undo", action: undo }]);
+  else ctx.log(`board: dropped undo button over 64 bytes: ${cardId}`);
   return rows;
+}
+
+/** The card already changed; a failed message edit (e.g. "not modified") must not fail the action. */
+async function editSafe(ctx: Ctx, ref: MessageRef, msg: OutMessage): Promise<void> {
+  try {
+    await ctx.transport.edit(ref, msg);
+  } catch (e) {
+    ctx.log(`board: message edit failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 async function boardsOrEmpty(ctx: Ctx, cfg: { url: string; token: string }): Promise<BoardInfo[]> {
@@ -51,7 +65,7 @@ export const boardModule: Module = {
         ? `💡 ${card.board}: "${card.title}"`
         : `💡 Ideas: "${card.title}" (couldn't sort it, so it went to Ideas)`;
       const boards = await boardsOrEmpty(ctx, cfg);
-      await sendSafe(ctx, { text: msg, buttons: buttons(card.id, card.board_id, boards) });
+      await sendSafe(ctx, { text: msg, buttons: buttons(ctx, card.id, card.board_id, boards) });
     } catch (e) {
       if (!(e instanceof BoardError)) throw e;
       ctx.log(`board capture failed: ${e.message}`);
@@ -69,7 +83,7 @@ export const boardModule: Module = {
         const card = await patchCard(ctx, cfg, cardId, { board_id: boardId });
         const boards = await boardsOrEmpty(ctx, cfg);
         if (inc.kind === "action") {
-          await ctx.transport.edit(inc.ref, { text: `💡 ${card.board}: "${card.title}"`, buttons: buttons(card.id, card.board_id, boards) });
+          await editSafe(ctx, inc.ref, { text: `💡 ${card.board}: "${card.title}"`, buttons: buttons(ctx, card.id, card.board_id, boards) });
         }
         return `Moved to ${card.board}`;
       } catch (e) {
@@ -84,7 +98,7 @@ export const boardModule: Module = {
       if (!arg || !cfg) return UNREACHABLE_TOAST;
       try {
         const card = await patchCard(ctx, cfg, arg, { archived: true });
-        if (inc.kind === "action") await ctx.transport.edit(inc.ref, { text: `↩︎ Removed "${card.title}"`, buttons: [] });
+        if (inc.kind === "action") await editSafe(ctx, inc.ref, { text: `↩︎ Removed "${card.title}"`, buttons: [] });
         return "Removed";
       } catch (e) {
         if (!(e instanceof BoardError)) throw e;
