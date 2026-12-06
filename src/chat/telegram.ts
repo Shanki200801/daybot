@@ -140,5 +140,5 @@ async function dispatch(ctx: Ctx, inc: Incoming, mods: Module[]): Promise<void> 
   for (const m of mods) {
     if (m.onText && (await ctx.enabled(m.id))) return void (await m.onText(ctx, inc.text));
   }
-  await reply(ctx, inc, { text: "Noted — capture arrives with the board." });
+  await reply(ctx, inc, { text: "I only understand commands right now. Send /help." });
 }
