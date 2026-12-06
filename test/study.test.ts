@@ -6,7 +6,7 @@ import { Store } from "../src/core/store";
 import { loadProgress, pickLesson } from "../src/modules/study/data";
 import { makeStudyModule } from "../src/modules/study/index";
 import type { Lesson } from "../src/modules/study/types";
-import { FakeTransport, fixedClock, testDeps, testEnv } from "./helpers";
+import { FakeTransport, fakeFetch, fixedClock, json, testDeps, testEnv } from "./helpers";
 import { fixtureLessons } from "./study-fixtures";
 
 const e = testEnv();
@@ -129,11 +129,10 @@ describe("study: morning send", () => {
     expect(m.html).toBe(true);
     expect(m.title).toBe("📚 DSA: Hash maps &amp; &lt;the&gt; two-sum pattern");
     expect(m.text).toBe("Trade memory for time: remember what you have seen so each lookup is O(1).\n\n❓ Why does two-sum with a hash map run in O(n) and not O(n²)?");
-    expect(m.buttons).toEqual([[
-      { label: "📖 Read", url: "https://daybot.test/study/dsa-01" },
-      { label: "✅ Got it", action: "study:got:dsa-01" },
-      { label: "🔁 Again", action: "study:again:dsa-01" },
-    ]]);
+    expect(m.buttons).toEqual([
+      [{ label: "📖 Read", url: "https://daybot.test/study/dsa-01" }, { label: "📖 Almanac", url: "https://almanac-learn.vercel.app/dashboard" }],
+      [{ label: "✅ Got it", action: "study:got:dsa-01" }, { label: "🔁 Again", action: "study:again:dsa-01" }],
+    ]);
     const r = await row("dsa-01");
     expect(r).toMatchObject({ status: "sent", sent_date: "2026-12-07" });
   });
@@ -153,7 +152,10 @@ describe("study: morning send", () => {
     await makeStudyModule(FX).runSchedule!(ctx, "send");
     expect(t2.sent[0]!.buttons![0]![0]).toEqual({ label: "📖 Read", url: "https://bot.example/study/dsa-01" });
     await send(day(1));
-    expect(t.sent[0]!.buttons).toEqual([[{ label: "✅ Got it", action: "study:got:sd-01" }, { label: "🔁 Again", action: "study:again:sd-01" }]]);
+    expect(t.sent[0]!.buttons).toEqual([
+      [{ label: "📖 Almanac", url: "https://almanac-learn.vercel.app/dashboard" }],
+      [{ label: "✅ Got it", action: "study:got:sd-01" }, { label: "🔁 Again", action: "study:again:sd-01" }],
+    ]);
   });
 
   it("every callback fits Telegram's 64 bytes, including tgnotify's \"a:\" prefix", async () => {
@@ -341,5 +343,63 @@ describe("study: wiring", () => {
     await handleTelegramWebhook(req, e, testDeps({ transport: t, now: fixedClock(MON_0830) }), [makeStudyModule(FX)]);
     expect(t.acks).toEqual(["✅ Got it"]);
     expect(await row("dsa-01")).toMatchObject({ status: "got" });
+  });
+});
+
+describe("study: Almanac topic", () => {
+  const API = "https://almanac-learn.vercel.app/api/public/daily-subject";
+  const subject = { title: "Raft <consensus> & logs", category: "Distributed systems", difficulty: "hard", estimatedMinutes: 25, description: "d", sources: [] };
+  async function sendWith(iso: string, fetch: typeof globalThis.fetch) {
+    const ctx = await buildCtx(e, testDeps({ now: fixedClock(iso), transport: t, fetch }));
+    await makeStudyModule(FX).runSchedule!(ctx, "send");
+  }
+  const almanacBtn = () => t.sent[0]!.buttons!.flat().filter((b) => b.label === "📖 Almanac");
+
+  it("adds the line (escaped) and the button on success", async () => {
+    const f = fakeFetch({ [`GET ${API}`]: () => json({ date: "2026-12-07", subject }) });
+    await sendWith(MON_0830, f);
+    expect(t.sent[0]!.text).toContain("📖 Almanac today: Raft &lt;consensus&gt; &amp; logs · Distributed systems · 25 min");
+    expect(almanacBtn()).toHaveLength(1);
+  });
+
+  it("asks for the UTC date: an 08:30 IST run and a 00:30 IST run both ask for the UTC calendar day", async () => {
+    const f = fakeFetch({ [`GET ${API}`]: () => json({ date: "x", subject }) });
+    await sendWith(MON_0830, f);
+    expect(new URL(f.calls[0]!.url).searchParams.get("date")).toBe("2026-12-07");
+    await e.DB.exec("DELETE FROM study");
+    const f2 = fakeFetch({ [`GET ${API}`]: () => json({ date: "x", subject }) });
+    await sendWith("2026-12-07T19:00:00Z", f2); // 00:30 IST on the 8th, still the 7th in UTC
+    expect(new URL(f2.calls[0]!.url).searchParams.get("date")).toBe("2026-12-07");
+  });
+
+  it("still sends the lesson, keeps the button and leaves the line out on 404, bad shape and timeout", async () => {
+    const bad: Record<string, typeof globalThis.fetch> = {
+      "404": fakeFetch({ [`GET ${API}`]: () => json({ error: "none" }, 404) }),
+      shape: fakeFetch({ [`GET ${API}`]: () => json({ subject: { title: 5 } }) }),
+      timeout: (async () => { throw new DOMException("timed out", "TimeoutError"); }) as unknown as typeof fetch,
+    };
+    for (const [name, f] of Object.entries(bad)) {
+      t = new FakeTransport();
+      await e.DB.exec("DELETE FROM study");
+      await sendWith(MON_0830, f);
+      expect(t.sent, name).toHaveLength(1);
+      expect(t.sent[0]!.text, name).not.toContain("Almanac");
+      expect(almanacBtn(), name).toHaveLength(1);
+    }
+  });
+
+  it("passes a timeout signal", async () => {
+    let signal: AbortSignal | null | undefined;
+    await sendWith(MON_0830, (async (_u: unknown, init?: RequestInit) => { signal = init?.signal; return json({ subject }); }) as unknown as typeof fetch);
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("the setting turns the line, the button and the fetch off", async () => {
+    await store().set("study", "almanac", "off");
+    const f = fakeFetch({});
+    await sendWith(MON_0830, f);
+    expect(f.calls).toHaveLength(0);
+    expect(t.sent[0]!.text).not.toContain("Almanac");
+    expect(almanacBtn()).toHaveLength(0);
   });
 });

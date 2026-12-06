@@ -1,4 +1,7 @@
-/** Owner-only study pages: /study (archive) and /study/<id> (lesson, with Got it / Again forms). */
+/**
+ * Study pages. GET /study and /study/<id> are public and read-only: a visitor sees a library and the lessons.
+ * The owner (a valid owner session) also gets progress, delivery dates and the Got it / Again forms; POST is owner-only.
+ */
 import { requireOwner } from "../auth/google";
 import { buildCtx } from "../core/ctx";
 import { safeUrl } from "../core/send";
@@ -41,6 +44,9 @@ form.actions{display:flex;gap:.5rem;flex-wrap:wrap;margin:1.5rem 0}form.actions 
 .pager{display:flex;justify-content:space-between;gap:1rem;margin:2rem 0 0;font-size:.9rem}.pager a:last-child{text-align:right;margin-left:auto}
 `;
 
+/** Library headings: longer than the one-word labels used in chat. */
+const LIBRARY_HEADING: Record<Track, string> = { dsa: "Data structures & patterns", design: "System design", read: "Long reads" };
+
 const TRACKS: Track[] = ["dsa", "design", "read"];
 
 function badge(p: Progress | undefined): string {
@@ -54,17 +60,34 @@ function item(l: Lesson, p: Progress | undefined): string {
   return `<li><a href="${lessonPath(l.id)}"><span class="track">${esc(TRACK_LABEL[l.track])}</span>${esc(l.title)}</a>${badge(p)}</li>`;
 }
 
+const readLinks = (l: Lesson): string[] => l.reads.map((r) => {
+  const u = safeUrl(r.url);
+  return `<li>${u ? `<a href="${esc(u)}" rel="noopener noreferrer" target="_blank">${esc(r.title)}</a>` : esc(r.title)}</li>`;
+});
+
 const notFound = () => page("daybot study", `<nav class="top"><a href="/study">← All lessons</a></nav><h1>Not found</h1><p class="muted">There's no lesson here.</p>`, 404, HEADERS, CSS);
 
+const LIBRARY_BLURB = "A pack of short interview-prep lessons: data structures and patterns, system design and long reads.";
+
+/** Link-preview tags. Every value is escaped; the lesson summary is the description. */
+function metaTags(title: string, description: string, type: "website" | "article"): string {
+  const t = esc(title), d = esc(description);
+  return `<meta name="description" content="${d}"><meta property="og:title" content="${t}"><meta property="og:description" content="${d}"><meta property="og:type" content="${type}">`;
+}
+
+const SIGN_IN = `<a href="/login">Sign in</a>`;
+
 export async function handleStudy(req: Request, env: Env, deps: Deps, lessons: readonly Lesson[] = LESSONS): Promise<Response> {
-  const owner = await requireOwner(req, env, deps);
-  if (owner instanceof Response) return owner;
+  const gate = await requireOwner(req, env, deps);
+  const owner = !(gate instanceof Response);
   const path = new URL(req.url).pathname;
   const read = req.method === "GET" || req.method === "HEAD";
+  // Everything that changes state stays owner-only: a visitor is sent to sign in.
+  if (!read && !owner) return gate as Response;
 
   if (path === "/study" || path === "/study/") {
     if (!read) return new Response("Method not allowed", { status: 405, headers: { allow: "GET" } });
-    return archive(env, deps, lessons);
+    return owner ? archive(env, deps, lessons) : library(lessons);
   }
 
   const m = /^\/study\/([^/]+)$/.exec(path);
@@ -73,7 +96,7 @@ export async function handleStudy(req: Request, env: Env, deps: Deps, lessons: r
   const lesson = lessons.find((l) => l.id === id);
   if (!lesson) return notFound();
 
-  if (read) return lessonPage(req, env, deps, lessons, lesson);
+  if (read) return owner ? lessonPage(req, env, deps, lessons, lesson) : publicLesson(lessons, lesson);
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405, headers: { allow: "GET, POST" } });
 
   const form = await req.formData();
@@ -127,10 +150,7 @@ async function lessonPage(req: Request, env: Env, deps: Deps, lessons: readonly 
     return x ? `<a rel="${rel}" href="${lessonPath(x.id)}">${rel === "prev" ? "← " : ""}${esc(x.title)}${rel === "next" ? " →" : ""}</a>` : "<span></span>";
   };
 
-  const reads = l.reads.map((r) => {
-    const u = safeUrl(r.url);
-    return `<li>${u ? `<a href="${esc(u)}" rel="noopener noreferrer" target="_blank">${esc(r.title)}</a>` : esc(r.title)}</li>`;
-  });
+  const reads = readLinks(l);
   const status = p ? `Delivered ${esc(dayLabel(p.sentDate))} ${badge(p)}` : "Not delivered yet";
 
   const body = [
@@ -146,4 +166,35 @@ async function lessonPage(req: Request, env: Env, deps: Deps, lessons: readonly 
     `<nav class="pager">${link(order[at - 1], "prev")}${link(order[at + 1], "next")}</nav>`,
   ];
   return page(`${l.title} · daybot study`, body.join("\n"), 200, HEADERS, CSS);
+}
+
+/** The visitor's index: every lesson, grouped by track in pack order. Nothing about delivery or progress. */
+function library(lessons: readonly Lesson[]): Response {
+  const nav = `<nav class="top"><span></span>${SIGN_IN}</nav><h1>Study</h1>`;
+  const groups = TRACKS.map((t) => [t, lessons.filter((l) => l.track === t)] as const).filter(([, ls]) => ls.length);
+  const body = groups.length
+    ? groups.map(([t, ls]) => `<section><h2>${esc(LIBRARY_HEADING[t])}</h2><ul class="lessons">${ls.map((l) =>
+        `<li><a href="${lessonPath(l.id)}">${esc(l.title)}<span class="track">${esc(l.summary)}</span></a></li>`).join("")}</ul></section>`).join("\n")
+    : `<p class="muted">No lessons yet.</p>`;
+  return page("daybot study", `${nav}\n${body}`, 200, HEADERS, CSS, metaTags("daybot study", LIBRARY_BLURB, "website"));
+}
+
+/** The visitor's lesson: the lesson, the question with its answer, the deep reads, prev/next within the track. */
+function publicLesson(lessons: readonly Lesson[], l: Lesson): Response {
+  const track = lessons.filter((x) => x.track === l.track);
+  const at = track.findIndex((x) => x.id === l.id);
+  const link = (x: Lesson | undefined, rel: "prev" | "next") =>
+    x ? `<a rel="${rel}" href="${lessonPath(x.id)}">${rel === "prev" ? "← " : ""}${esc(x.title)}${rel === "next" ? " →" : ""}</a>` : "<span></span>";
+  const reads = readLinks(l);
+  const body = [
+    `<nav class="top"><a href="/study">← All lessons</a>${SIGN_IN}</nav>`,
+    `<p class="kicker">${esc(TRACK_LABEL[l.track])} · ${l.num}</p>`,
+    `<h1>${esc(l.title)}</h1>`,
+    `<p class="summary">${esc(l.summary)}</p>`,
+    `<article>${renderMarkdown(l.body)}</article>`,
+    `<section class="card"><h2>❓ Recall</h2><p>${esc(l.question)}</p><details><summary>Show the answer</summary><article>${renderMarkdown(l.answer)}</article></details></section>`,
+    reads.length ? `<section><h2>Deep reads</h2><ul>${reads.join("")}</ul></section>` : "",
+    `<nav class="pager">${link(track[at - 1], "prev")}${link(track[at + 1], "next")}</nav>`,
+  ];
+  return page(`${l.title} · daybot study`, body.join("\n"), 200, HEADERS, CSS, metaTags(`${l.title} · daybot study`, l.summary, "article"));
 }
