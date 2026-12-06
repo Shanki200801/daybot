@@ -4,6 +4,7 @@ import type { Ctx, Module } from "../../core/module";
 import { safeUrl, sendSafe } from "../../core/send";
 import { addDays, localParts } from "../../core/time";
 import { esc } from "../../web/html";
+import { ALMANAC_DASHBOARD, almanacEnabled, almanacLine } from "./almanac";
 import { AGAIN_DAYS, TRACK_LABEL, clearReviews, dueReviews, loadProgress, markSent, pickLesson, setStatus } from "./data";
 import { LESSONS } from "./lessons.gen";
 import type { Lesson } from "./types";
@@ -47,15 +48,18 @@ export async function markLesson(ctx: Ctx, lessons: readonly Lesson[], id: strin
 const fits = (action: string) => new TextEncoder().encode(ACTION_PREFIX + action).length <= MAX_CALLBACK_BYTES;
 
 /** Messages are sent as HTML: every lesson value is escaped here. */
-function lessonMessage(ctx: Ctx, l: Lesson, reviews: string[], origin: string | null): OutMessage {
-  const row: OutButton[] = origin ? [{ label: "📖 Read", url: `${origin}${lessonPath(l.id)}` }] : [];
+function lessonMessage(ctx: Ctx, l: Lesson, reviews: string[], origin: string | null, almanac: { line: string | null } | null): OutMessage {
+  const links: OutButton[] = origin ? [{ label: "📖 Read", url: `${origin}${lessonPath(l.id)}` }] : [];
+  if (almanac) links.push({ label: "📖 Almanac", url: ALMANAC_DASHBOARD });
+  const row: OutButton[] = [];
   for (const [label, name] of [["✅ Got it", "got"], ["🔁 Again", "again"]] as const) {
     const action = `study:${name}:${l.id}`;
     if (fits(action)) row.push({ label, action });
     else ctx.log(`study: dropped button over 64 bytes: ${l.id}`);
   }
-  const text = [esc(l.summary), "", `❓ ${esc(l.question)}`, ...(reviews.length ? ["", ...reviews] : [])].join("\n");
-  return { html: true, title: `📚 ${TRACK_LABEL[l.track]}: ${esc(l.title)}`, text, ...(row.length ? { buttons: [row] } : {}) };
+  const text = [esc(l.summary), "", `❓ ${esc(l.question)}`, ...(almanac?.line ? ["", almanac.line] : []), ...(reviews.length ? ["", ...reviews] : [])].join("\n");
+  const buttons = [links, row].filter((r) => r.length);
+  return { html: true, title: `📚 ${TRACK_LABEL[l.track]}: ${esc(l.title)}`, text, ...(buttons.length ? { buttons } : {}) };
 }
 
 const reviewLine = (l: Lesson, origin: string | null) =>
@@ -85,7 +89,8 @@ async function deliver(ctx: Ctx, lessons: readonly Lesson[], mode: "morning" | "
 
   if (lesson) {
     // Send first: if sending fails the lesson stays unsent and the scheduler's retry picks it again.
-    await sendSafe(ctx, lessonMessage(ctx, lesson, reviews, origin));
+    const almanac = (await almanacEnabled(ctx)) ? { line: await almanacLine(ctx) } : null;
+    await sendSafe(ctx, lessonMessage(ctx, lesson, reviews, origin, almanac));
     await markSent(ctx.env.DB, lesson.id, ctx.now, ctx.local.date);
     await shown();
     return;
@@ -113,7 +118,10 @@ export function makeStudyModule(lessons: readonly Lesson[] = LESSONS): Module {
     id: "study",
     title: "Study",
     enabledByDefault: true,
-    settings: [{ key: "time", label: "Send at", type: "time", default: DEFAULT_TIME, help: "One lesson a day: DSA and system design on weekdays, a long read at weekends." }],
+    settings: [
+      { key: "time", label: "Send at", type: "time", default: DEFAULT_TIME, help: "One lesson a day: DSA and system design on weekdays, a long read at weekends." },
+      { key: "almanac", label: "Include today's Almanac topic", type: "toggle", default: "on", help: "Adds a line and an Almanac button to the lesson message." },
+    ],
     schedules: [{ id: "send", at: async (ctx) => (await ctx.setting("study", "time")) || DEFAULT_TIME }],
     async runSchedule(ctx, id) {
       if (id === "send") await deliver(ctx, lessons, "morning");
