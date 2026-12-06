@@ -22,9 +22,10 @@ export interface BoardConfig { url: string; token: string }
 export interface BoardInfo { id: string; name: string }
 export interface BoardDigest { doing: BoardCard[]; todo: { board: string; count: number }[] }
 
-const TIMEOUT_MS = 8000;
+/** Longer than board's own 6 s AI timeout, so a slow model yields "sorted=false", not "board unreachable". */
+const TIMEOUT_MS = 12000;
 const BOARDS_KEY = "board:boards";
-const BOARDS_TTL = 3600;
+const BOARDS_TTL = 600;
 
 export async function boardConfig(ctx: Ctx): Promise<BoardConfig | null> {
   const url = ((await ctx.setting("board", "url")) ?? "").trim().replace(/\/+$/, "");
@@ -94,7 +95,14 @@ export async function patchCard(
   id: string,
   patch: { board_id?: string; archived?: boolean },
 ): Promise<BoardCard> {
-  const d = await call(ctx, cfg, "PATCH", `/api/cards/${encodeURIComponent(id)}`, patch);
+  let d: Record<string, unknown>;
+  try {
+    d = await call(ctx, cfg, "PATCH", `/api/cards/${encodeURIComponent(id)}`, patch);
+  } catch (e) {
+    // A 4xx usually means the cached board list is stale (a board was archived or added): refetch it next time.
+    if (e instanceof BoardError && e.status !== undefined && e.status >= 400 && e.status < 500) await ctx.store.kvDelete(BOARDS_KEY);
+    throw e;
+  }
   if (!isCard(d.card)) throw invalid();
   return d.card;
 }
