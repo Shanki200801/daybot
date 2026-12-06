@@ -27,6 +27,13 @@ export async function setStatus(db: D1Database, id: string, status: "got" | "aga
     .bind(id, now.getTime(), today, status, due).run();
 }
 
+/** A review is shown once: after a message includes it, it goes back to plain "sent" until Again is tapped again. */
+export async function clearReviews(db: D1Database, ids: readonly string[]): Promise<void> {
+  if (!ids.length) return;
+  await db.prepare(`UPDATE study SET status = 'sent', due = NULL WHERE status = 'again' AND id IN (${ids.map(() => "?").join(", ")})`)
+    .bind(...ids).run();
+}
+
 const nextUnsent = (lessons: readonly Lesson[], done: Map<string, Progress>, track: Track): Lesson | undefined =>
   lessons.filter((l) => l.track === track && !done.has(l.id)).sort((a, b) => a.num - b.num)[0];
 

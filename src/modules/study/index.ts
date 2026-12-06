@@ -4,7 +4,7 @@ import type { Ctx, Module } from "../../core/module";
 import { safeUrl, sendSafe } from "../../core/send";
 import { addDays, localParts } from "../../core/time";
 import { esc } from "../../web/html";
-import { AGAIN_DAYS, TRACK_LABEL, dueReviews, loadProgress, markSent, pickLesson, setStatus } from "./data";
+import { AGAIN_DAYS, TRACK_LABEL, clearReviews, dueReviews, loadProgress, markSent, pickLesson, setStatus } from "./data";
 import { LESSONS } from "./lessons.gen";
 import type { Lesson } from "./types";
 
@@ -79,22 +79,30 @@ async function deliver(ctx: Ctx, lessons: readonly Lesson[], mode: "morning" | "
   const weekday = localParts(ctx.now, ctx.tz).weekday;
   const lesson = pickLesson(lessons, done, mode === "morning" && (weekday === 0 || weekday === 6));
   const origin = await publicOrigin(ctx);
-  const reviews = dueReviews(lessons, done, ctx.local.date).map((l) => reviewLine(l, origin));
+  const due = dueReviews(lessons, done, ctx.local.date);
+  const reviews = due.map((l) => reviewLine(l, origin));
+  const shown = () => clearReviews(ctx.env.DB, due.map((l) => l.id));
 
   if (lesson) {
     // Send first: if sending fails the lesson stays unsent and the scheduler's retry picks it again.
     await sendSafe(ctx, lessonMessage(ctx, lesson, reviews, origin));
     await markSent(ctx.env.DB, lesson.id, ctx.now, ctx.local.date);
+    await shown();
     return;
   }
-  if (mode === "now") return void (await sendSafe(ctx, allSent(reviews)));
+  if (mode === "now") {
+    await sendSafe(ctx, allSent(reviews));
+    return void (await shown());
+  }
 
   const size = String(lessons.length);
   if ((await ctx.store.kvGet(ALL_SENT_KEY, ctx.now)) !== size) {
     await sendSafe(ctx, allSent(reviews));
     await ctx.store.kvPut(ALL_SENT_KEY, size, null, ctx.now);
+    await shown();
   } else if (reviews.length) {
     await sendSafe(ctx, { html: true, title: "📚 Study", text: reviews.join("\n") });
+    await shown();
   }
 }
 

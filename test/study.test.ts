@@ -203,6 +203,33 @@ describe("study: Got it / Again", () => {
     expect(t.sent.at(-1)!.text).not.toContain("🔁 Review");
   });
 
+  it("a review shows on the one morning it's due, then stops; tapping Again re-queues it", async () => {
+    await send(MON_0830); // dsa-01
+    await tap("study:again:dsa-01"); // due Thu 10 Dec
+    await send(day(3)); // Thu
+    expect(t.sent.at(-1)!.text).toContain("🔁 Review:");
+    expect(await row("dsa-01")).toMatchObject({ status: "sent", due: null });
+    let n = t.sent.length;
+    await send(day(4)); // Fri
+    expect(t.sent.slice(n).map((m) => m.text ?? "").join("\n")).not.toContain("🔁 Review");
+    expect(await tap("study:again:dsa-01", day(4))).toBe("🔁 Again on Mon 14 Dec");
+    await send(day(7)); // Mon 14 Dec
+    expect(t.sent.at(-1)!.text).toContain("🔁 Review:");
+    n = t.sent.length;
+    await send(day(8));
+    expect(t.sent.slice(n).map((m) => m.text ?? "").join("\n")).not.toContain("🔁 Review");
+  });
+
+  it("an overdue review also shows once, and /study clears what it shows", async () => {
+    await send(MON_0830);
+    await tap("study:again:dsa-01");
+    await now(day(5)); // two days overdue
+    expect(t.sent.at(-1)!.text).toContain("🔁 Review:");
+    const n = t.sent.length;
+    await now(day(5));
+    expect(t.sent.slice(n).map((m) => m.text ?? "").join("\n")).not.toContain("🔁 Review");
+  });
+
   it("Again again pushes the due date out", async () => {
     await send(MON_0830);
     await tap("study:again:dsa-01");
