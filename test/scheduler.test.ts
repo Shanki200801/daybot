@@ -118,6 +118,16 @@ describe("scheduler", () => {
     expect(await ctx.setting("nope", "x")).toBe("");
   });
 
+  it("deps.board.fetch shares the fetch budget", async () => {
+    const ok = (async () => new Response("{}")) as unknown as typeof fetch;
+    const ctx = await buildCtx(testEnv(), testDeps({ fetch: ok, board: { fetch: ok } as unknown as Fetcher }), 3);
+    await ctx.deps.fetch("https://x.example/");
+    await ctx.deps.fetch("https://x.example/");
+    await ctx.deps.board!.fetch("https://x.example/");
+    await expect(ctx.deps.board!.fetch("https://x.example/")).rejects.toThrow(/budget/);
+    await expect(ctx.deps.fetch("https://x.example/")).rejects.toThrow(/budget/);
+  });
+
   it("ctx.deps.fetch has an invocation-wide budget that leaves room for the chat send", async () => {
     let n = 0;
     const ctx = await buildCtx(e, testDeps({ fetch: (async () => { n++; return new Response("ok"); }) as unknown as typeof fetch, transport: new FakeTransport() }));

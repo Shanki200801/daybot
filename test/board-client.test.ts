@@ -108,4 +108,24 @@ describe("board client", () => {
     await listBoards(later, cfg);
     expect(f.calls).toHaveLength(2);
   });
+
+  it("rejects cards with missing or malformed fields", async () => {
+    const { tags: _t, ...noTags } = CARD;
+    for (const bad of [noTags, { ...CARD, tags: "x" }, { ...CARD, tags: [1] }, { ...CARD, url: undefined }]) {
+      const f = fakeFetch({ [`POST ${URL_}/api/cards`]: () => json({ card: bad, sorted: true }, 201) });
+      await expect(createCard(await ctxWith({ fetch: f }), cfg, { text: "x", source: "telegram" })).rejects.toThrow("board returned an invalid response");
+    }
+    const { tags: _u, ...noTags2 } = CARD;
+    const f = fakeFetch({ [`GET ${URL_}/api/digest`]: () => json({ doing: [CARD, noTags2], todo: [] }) });
+    await expect(boardDigest(await ctxWith({ fetch: f }), cfg)).rejects.toThrow("board returned an invalid response");
+    const g = fakeFetch({ [`GET ${URL_}/api/digest`]: () => json({ doing: [], todo: [{ board: "x" }] }) });
+    await expect(boardDigest(await ctxWith({ fetch: g }), cfg)).rejects.toThrow("board returned an invalid response");
+  });
+
+  it("redacts the token from server error text", async () => {
+    const f = fakeFetch({ [`GET ${URL_}/api/boards`]: () => json({ error: `${TOKEN} leaked` }, 401) });
+    const err = await listBoards(await ctxWith({ fetch: f }), cfg).catch((x) => x);
+    expect(err).toBeInstanceOf(BoardError);
+    expect(err.message).toBe("board 401: *** leaked");
+  });
 });

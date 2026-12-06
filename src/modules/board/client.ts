@@ -33,7 +33,10 @@ export async function boardConfig(ctx: Ctx): Promise<BoardConfig | null> {
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const isCard = (v: unknown): v is BoardCard => isObj(v) && typeof v.id === "string" && typeof v.title === "string";
+const str = (v: unknown): v is string => typeof v === "string";
+const isCard = (v: unknown): v is BoardCard =>
+  isObj(v) && ["id", "board_id", "board", "column", "title", "body", "url"].every((k) => str(v[k])) &&
+  Array.isArray(v.tags) && v.tags.every(str);
 const isBoard = (v: unknown): v is BoardInfo => isObj(v) && typeof v.id === "string" && typeof v.name === "string";
 const invalid = () => new BoardError("board returned an invalid response");
 
@@ -60,7 +63,8 @@ async function call(ctx: Ctx, cfg: BoardConfig, method: string, path: string, bo
     let data: unknown;
     try { data = JSON.parse(text); } catch { data = undefined; }
     if (!res.ok) {
-      const msg = isObj(data) && typeof data.error === "string" && data.error ? data.error : res.statusText;
+      const raw = isObj(data) && typeof data.error === "string" && data.error ? data.error : res.statusText;
+      const msg = (cfg.token ? raw.split(cfg.token).join("***") : raw).slice(0, 200);
       throw new BoardError(`board ${res.status}: ${msg}`, res.status);
     }
     if (!isObj(data)) throw invalid();
