@@ -8,10 +8,13 @@ Every morning (05:45 by default) it sends one message with:
 - **🧩 LeetCode daily**: today's question, with its difficulty and a button to open it.
 - **📅 Today**: your meetings, merged from several Google accounts and/or secret iCal links, with Join buttons.
 - **💊 Reminders**: B12 every 4 days, with a "Taken ✓" button. It nags until you tap it.
+- **🗂 Board**: what's in progress on your [board](https://github.com/Shanki200801/board), and how many to-dos each board has.
 
 Through the day it also sends a ⏰ ping 10 minutes before each meeting.
 
-Commands: `/digest`, `/lc`, `/today`, `/b12`, `/help`.
+Any other text you send the bot is a quick note. It goes to your board, which sorts it onto one of your boards (see [Board](#board) below).
+
+Commands: `/digest`, `/lc`, `/today`, `/b12`, `/board`, `/inbox`, `/help`.
 
 Everything is a module (`src/modules/*`) behind a small contract (`src/core/module.ts`), and chat goes through the transport-neutral [tgnotify](https://github.com/Shanki200801/tgnotify) SDK. Adding a feature, or moving to another chat app, doesn't touch the rest.
 
@@ -44,6 +47,17 @@ Then open `https://daybot.<your-subdomain>.workers.dev/setup`, sign in with Goog
 2. **GitHub:** add your usernames and dedicated read-only tokens ([docs/setup-github.md](docs/setup-github.md)).
 3. **Calendar:** connect one or more Google accounts, or paste secret iCal links ([docs/setup-google.md](docs/setup-google.md)).
 4. **Reminders, timezone, digest time:** adjust as you like.
+5. **Board (optional):** add your board's URL and API token ([Board](#board)).
+
+## Board
+
+The Board module connects daybot to [board](https://github.com/Shanki200801/board), a small kanban app that you deploy to your own Cloudflare account too.
+
+- **Settings:** on the setup page, set **Board URL** (for example `https://board.<your-subdomain>.workers.dev`) and **Board token** (the board's `BOARD_API_TOKEN`). The token is stored encrypted like the other secrets.
+- **Quick notes:** any text that isn't a command goes to your board, which files it on one board (falling back to Ideas when it can't tell). daybot replies with where it went, a button for each other board to move it, and an **↩︎ Undo** button that removes it.
+- **Inbox fallback:** if the board isn't set up or can't be reached, the note is saved to daybot's inbox instead. Every 5 minutes daybot forwards waiting notes to the board. `/inbox` shows what's waiting.
+- **`/board`:** what's in progress and how many to-dos each board has, with a button to open the board.
+- **Digest:** the morning message gets a 🗂 Board section with the same summary.
 
 ## Develop
 
@@ -67,5 +81,5 @@ Each daybot instance is private to the person who deploys it. It runs in that pe
 
 - **Google:** daybot asks for your email (to check that you are the owner) and read-only access to the calendars you connect. It reads only today's events, to build your digest and meeting reminders. Nothing is written to your calendars.
 - **Storage:** tokens are encrypted (AES-GCM) in the instance's own D1 database. Today's events are cached for a few minutes. Nothing is sent to the authors of daybot.
-- **Third parties:** your digest goes to your own Telegram chat. If AI summaries are on, GitHub activity counts and titles go to Workers AI in your own Cloudflare account.
+- **Third parties:** your digest goes to your own Telegram chat. If AI summaries are on, GitHub activity counts and titles go to Workers AI in your own Cloudflare account. If the Board module is set up, the free text you send the bot goes to your own board app, which sends it to Workers AI in its Cloudflare account to sort it.
 - **Removal:** revoke access at <https://myaccount.google.com/permissions>, or delete the Worker and its D1 database to erase everything.

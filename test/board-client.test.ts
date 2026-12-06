@@ -81,7 +81,10 @@ describe("board client", () => {
     vi.useFakeTimers();
     try {
       const p = grab(createCard(ctx, cfg, input));
-      await vi.advanceTimersByTimeAsync(8000);
+      // 12 s: longer than board's own 6 s AI timeout, so a slow model yields sorted=false, not "unreachable".
+      await vi.advanceTimersByTimeAsync(11_999);
+      expect(errs).toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(1);
       await p;
     } finally { vi.useRealTimers(); }
     expect(errs[4].message).toBe("board timed out");
@@ -99,14 +102,27 @@ describe("board client", () => {
     expect(viaFetch.calls).toHaveLength(0);
   });
 
-  it("listBoards is cached for an hour", async () => {
+  it("listBoards is cached for ten minutes", async () => {
     const f = fakeFetch({ [`GET ${URL_}/api/boards`]: () => json({ boards: [{ id: "b1", name: "Inbox" }] }) });
     await listBoards(await ctxWith({ fetch: f }), cfg);
     await listBoards(await ctxWith({ fetch: f }), cfg);
+    await listBoards(await ctxWith({ fetch: f, now: fixedClock("2026-12-06T00:24:00Z") }), cfg);
     expect(f.calls).toHaveLength(1);
-    const later = await ctxWith({ fetch: f, now: fixedClock("2026-12-06T01:16:00Z") });
-    await listBoards(later, cfg);
+    await listBoards(await ctxWith({ fetch: f, now: fixedClock("2026-12-06T00:26:00Z") }), cfg);
     expect(f.calls).toHaveLength(2);
+  });
+
+  it("a 4xx from patchCard clears the cached board list; a 5xx keeps it", async () => {
+    const now = new Date("2026-12-06T00:15:00Z");
+    const seed = () => store().kvPut("board:boards", JSON.stringify([{ id: "gone", name: "Gone" }]), 600, now);
+    for (const [status, cleared] of [[400, true], [404, true], [500, false]] as const) {
+      await seed();
+      const f = fakeFetch({ [`PATCH ${URL_}/api/cards/c1`]: () => json({ error: "unknown board: gone" }, status) });
+      const err = await patchCard(await ctxWith({ fetch: f }), cfg, "c1", { board_id: "gone" }).catch((x) => x);
+      expect(err).toBeInstanceOf(BoardError);
+      expect(err.status).toBe(status);
+      expect(await store().kvGet("board:boards", now) === null, String(status)).toBe(cleared);
+    }
   });
 
   it("rejects cards with missing or malformed fields", async () => {
