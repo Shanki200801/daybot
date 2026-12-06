@@ -50,7 +50,7 @@ export const remindersModule: Module = {
     { key: "b12_every", label: "B12 every (days)", type: "number", default: "4" },
     { key: "b12_due", label: "Remind at", type: "time", default: "09:00" },
     { key: "b12_nag", label: "Nag again at", type: "time", default: "20:00" },
-    { key: "b12_last_taken", label: "Last taken (YYYY-MM-DD)", type: "text", help: "Updated when you tap Taken ✓. Leave empty and today counts as a B12 day." },
+    { key: "b12_last_taken", label: "Last B12 taken", type: "date", help: "Updated when you tap Taken ✓. Leave empty and today counts as a B12 day." },
   ],
   schedules: [
     { id: "due", at: async (ctx) => (await ctx.setting("reminders", "b12_due")) || "09:00" },

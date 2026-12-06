@@ -19,18 +19,20 @@ const mods: Module[] = [
   { id: "reminders", title: "Reminders", enabledByDefault: true, settings: [
     { key: "b12_time", label: "B12 time", type: "time", default: "08:00" },
     { key: "b12_on", label: "B12", type: "toggle", default: "on" },
+    { key: "last_taken", label: "Last taken", type: "date" },
   ] },
 ];
 
-async function cookie() { return (await makeSessionCookie(e.SESSION_SECRET, OWNER, NOW)).split(";")[0]; }
+async function cookie(at = NOW) { return (await makeSessionCookie(e.SESSION_SECRET, OWNER, at)).split(";")[0]; }
+const withCookie = async (c?: string) => new Request("https://daybot.test/setup", { headers: { cookie: c ?? await cookie() } });
 
 async function get(path = "/setup") {
   return getSetup(new Request(`https://daybot.test${path}`, { headers: { cookie: await cookie() } }), e, testDeps(), mods);
 }
 
-async function post(fields: Record<string, string>, opts: { csrf?: boolean; fetch?: typeof fetch } = {}) {
+async function post(fields: Record<string, string>, opts: { csrf?: boolean; csrfFrom?: string; fetch?: typeof fetch } = {}) {
   const body = new URLSearchParams(fields);
-  if (opts.csrf !== false) body.set("csrf", await csrfToken(e, OWNER));
+  if (opts.csrf !== false) body.set("csrf", await csrfToken(e, await withCookie(opts.csrfFrom)));
   const req = new Request("https://daybot.test/setup", {
     method: "POST", body, headers: { cookie: await cookie(), "content-type": "application/x-www-form-urlencoded" },
   });
@@ -98,5 +100,37 @@ describe("setup page", () => {
     expect(html).toContain("@my_daybot");
     expect(html).toMatch(/\/start [A-Za-z0-9_-]{8}/);
     expect(html).not.toContain(tok);
+  });
+});
+
+describe("setup page safety", () => {
+  it("saving does not overwrite a value that changed since the page loaded; a value you edited is saved", async () => {
+    await store().set("github", "personal_login", "alice");
+    expect(await (await get()).text()).toContain('name="orig.personal_login" value="alice"');
+    await store().set("github", "personal_login", "bob"); // e.g. the bot updated it meanwhile
+    await post({ module: "github", enabled: "on", personal_login: "alice", "orig.personal_login": "alice" });
+    expect(await store().get("github", "personal_login")).toBe("bob");
+    await post({ module: "github", enabled: "on", personal_login: "carol", "orig.personal_login": "alice" });
+    expect(await store().get("github", "personal_login")).toBe("carol");
+  });
+
+  it("date fields must be a real YYYY-MM-DD date", async () => {
+    expect((await post({ module: "reminders", enabled: "on", last_taken: "2026-13-40" })).status).toBe(400);
+    expect((await post({ module: "reminders", enabled: "on", last_taken: "3 Dec" })).status).toBe(400);
+    expect((await post({ module: "reminders", enabled: "on", last_taken: "2026-12-03" })).status).toBe(303);
+    expect(await store().get("reminders", "last_taken")).toBe("2026-12-03");
+    expect(await (await get()).text()).toContain('type="date" name="last_taken"');
+  });
+
+  it("a saved secret can be removed", async () => {
+    await store().setSecret("github.personal_token", "tok");
+    expect(await (await get()).text()).toContain('name="clear.personal_token"');
+    await post({ module: "github", enabled: "on", "clear.personal_token": "on" });
+    expect(await store().hasSecret("github.personal_token")).toBe(false);
+  });
+
+  it("the form token is tied to the sign-in session: one from another session is refused", async () => {
+    const other = await cookie(new Date("2026-12-01T00:00:00Z"));
+    expect((await post({ module: "github", enabled: "on" }, { csrfFrom: other })).status).toBe(403);
   });
 });

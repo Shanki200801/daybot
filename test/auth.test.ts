@@ -54,6 +54,14 @@ describe("google sign-in", () => {
     expect((await callback("owner@example.com", { verified: false })).status).toBe(403);
   });
 
+  it("a Google error during sign-in shows a try-again page instead of crashing", async () => {
+    const req = new Request("https://daybot.test/auth/google/callback?code=c1&state=st1", { headers: { cookie: "oauth_state=st1" } });
+    const f = fakeFetch({ [`POST ${GOOGLE_TOKEN}`]: () => json({ error: "invalid_grant" }, 400) });
+    const res = await handleFetch(req, env, testDeps({ fetch: f, now: fixedClock(NOW) }));
+    expect(res.status).toBe(502);
+    expect(await res.text()).toContain("Try again");
+  });
+
   it("state mismatch is 400", async () => {
     expect((await callback("owner@example.com", { state: "a", cookieState: "b" })).status).toBe(400);
   });

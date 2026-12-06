@@ -60,8 +60,17 @@ async function callback(req: Request, url: URL, env: Env, deps: Deps): Promise<R
   if (!code) return page("daybot", "<p>Sign-in was cancelled. <a href=\"/login\">Try again</a>.</p>", 400);
 
   const redirectUri = `${url.origin}/auth/google/callback`;
-  if (state.startsWith("cal:")) return calendarCallback(req, env, deps, code, redirectUri);
+  try {
+    if (state.startsWith("cal:")) return await calendarCallback(req, env, deps, code, redirectUri);
+    return await signIn(env, deps, url, code, redirectUri);
+  } catch (err) {
+    console.log(`google callback: ${err instanceof Error ? err.message : String(err)}`);
+    const back = state.startsWith("cal:") ? `<a href="/setup">Back to setup</a>` : `<a href="/login">Try again</a>`;
+    return page("daybot", `<p>Google sign-in didn't complete. Try again in a moment. ${back}</p>`, 502, { "set-cookie": stateCookie("", 0) });
+  }
+}
 
+async function signIn(env: Env, deps: Deps, url: URL, code: string, redirectUri: string): Promise<Response> {
   const tok = await exchangeCode(env, deps, code, redirectUri);
   const who = await userEmail(deps, tok.access_token);
   if (!who.verified || !isOwner(env, who.email)) {
