@@ -151,11 +151,11 @@ describe("webhook", () => {
     expect(t.acks).toEqual(["yay"]);
   });
 
-  it("/help lists commands; free text without a capture module gets the placeholder", async () => {
+  it("/help lists commands; free text without a capture module points to /help", async () => {
     await link();
     const help = await hook(update("/help"));
     expect(help.t.sent[0].text).toContain("/lc");
     const txt = await hook(update("buy milk"));
-    expect(txt.t.sent[0].text).toContain("Noted");
+    expect(txt.t.sent[0].text).toBe("I only understand commands right now. Send /help.");
   });
 });
