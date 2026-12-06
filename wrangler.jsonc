@@ -8,6 +8,7 @@
     { "binding": "DB", "database_name": "daybot", "database_id": "d01162c0-af49-41c2-ba85-52586f022453", "migrations_dir": "migrations" }
   ],
   "ai": { "binding": "AI", "remote": true },
+  "services": [{ "binding": "BOARD", "service": "board" }],
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true }
 }
