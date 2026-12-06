@@ -162,6 +162,29 @@ describe("digest reuses the calendar cache", () => {
   });
 });
 
+describe("calendar cache follows the setup", () => {
+  it("connecting a calendar or changing iCal feeds refetches instead of serving the old cache", async () => {
+    await e.DB.exec("DELETE FROM google_connections;");
+    await todayEvents(await ctxAt(ist("2026-12-07", "05:40"), okRoutes()));
+
+    await e.DB.prepare("INSERT INTO google_connections (email, label, calendars, status) VALUES ('me@work.example', 'Work', '[\"primary\"]', 'ok')").run();
+    const c1 = await ctxAt(ist("2026-12-07", "05:41"), okRoutes());
+    const s1 = (await calendarModule.digest!(c1)) as { lines: string[] };
+    expect(c1.calls.some((r) => r.url.startsWith("https://www.googleapis.com/calendar"))).toBe(true);
+    expect(s1.lines.length).toBeGreaterThan(0);
+
+    const c2 = await ctxAt(ist("2026-12-07", "05:42"), okRoutes());
+    await calendarModule.digest!(c2);
+    expect(c2.calls).toHaveLength(0); // unchanged setup: cache hit
+
+    await store().set("calendar", "ical_sources", "");
+    const c3 = await ctxAt(ist("2026-12-07", "05:43"), okRoutes());
+    await calendarModule.digest!(c3);
+    expect(c3.calls.some((r) => r.url.includes("personal.ics"))).toBe(false);
+    expect(c3.calls.length).toBeGreaterThan(0); // feeds changed: refetched
+  });
+});
+
 describe("ping", () => {
   it("pings once 10 minutes before, and reuses cached events", async () => {
     await e.DB.exec("DELETE FROM google_connections;");

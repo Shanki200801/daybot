@@ -4,7 +4,7 @@ import type { Ctx, Module, Section } from "../../core/module";
 import { sendSafe } from "../../core/send";
 import { localDayRange, localParts } from "../../core/time";
 import { esc } from "../../web/html";
-import { googleEvents, listCalendars, listConnections } from "./google";
+import { type Connection, googleEvents, listCalendars, listConnections } from "./google";
 import { parseIcs } from "./ical";
 import type { CalEvent } from "./types";
 
@@ -22,14 +22,21 @@ export function icalSources(raw: string): { label: string; url: string }[] {
   }).filter((s) => /^https?:\/\//i.test(s.url));
 }
 
+/** What the cache was built from: a changed connection, calendar choice or feed list means it is stale. */
+function setupKey(conns: Connection[], icalRaw: string): string {
+  return JSON.stringify([conns.map((c) => [c.email, c.calendars, c.status]), icalRaw]);
+}
+
 /** Today's timed, accepted events from every source, merged and sorted. One broken source never hides the others. */
-export async function todayEvents(ctx: Ctx): Promise<{ events: CalEvent[]; warnings: string[]; sources: number }> {
+export async function todayEvents(ctx: Ctx, conns?: Connection[]): Promise<{ events: CalEvent[]; warnings: string[]; sources: number }> {
   const range = localDayRange(ctx.local.date, ctx.tz);
   const all: CalEvent[] = [];
   const warnings: string[] = [];
   let sources = 0;
+  const connections = conns ?? await listConnections(ctx);
+  const icalRaw = await ctx.setting("calendar", "ical_sources");
 
-  for (const conn of await listConnections(ctx)) {
+  for (const conn of connections) {
     sources++;
     if (conn.status === "reconnect") { warnings.push(`⚠️ ${conn.email}: reconnect in setup`); continue; }
     try {
@@ -39,7 +46,7 @@ export async function todayEvents(ctx: Ctx): Promise<{ events: CalEvent[]; warni
       warnings.push(err instanceof GoogleAuthError ? `⚠️ ${conn.email}: reconnect in setup` : `⚠️ ${conn.email}: couldn't load calendar`);
     }
   }
-  for (const src of icalSources(await ctx.setting("calendar", "ical_sources"))) {
+  for (const src of icalSources(icalRaw)) {
     sources++;
     try {
       const res = await ctx.deps.fetch(src.url, { signal: AbortSignal.timeout(8000) });
@@ -56,22 +63,23 @@ export async function todayEvents(ctx: Ctx): Promise<{ events: CalEvent[]; warni
     .filter((e) => !e.allDay && !e.declined && e.start < range.end && e.end > range.start)
     .sort((a, b) => a.start.getTime() - b.start.getTime() || a.title.localeCompare(b.title))
     .filter((e) => { const k = `${e.start.getTime()}|${e.title.toLowerCase()}`; if (seen.has(k)) return false; seen.add(k); return true; });
-  await ctx.store.kvPut(CACHE_KEY, JSON.stringify({ date: ctx.local.date, events, warnings, sources }), CACHE_TTL, ctx.now);
+  await ctx.store.kvPut(CACHE_KEY, JSON.stringify({ date: ctx.local.date, setup: setupKey(connections, icalRaw), events, warnings, sources }), CACHE_TTL, ctx.now);
   return { events, warnings, sources };
 }
 
 /** todayEvents, served from a 5-minute cache: the ping and the digest must not refetch every time. */
 async function cachedToday(ctx: Ctx): Promise<{ events: CalEvent[]; warnings: string[]; sources: number }> {
   const raw = await ctx.store.kvGet(CACHE_KEY, ctx.now);
+  const conns = await listConnections(ctx);
   if (raw) {
     try {
-      const c = JSON.parse(raw) as { date: string; warnings?: string[]; sources?: number; events: (Omit<CalEvent, "start" | "end"> & { start: string; end: string })[] };
-      if (c.date === ctx.local.date) {
+      const c = JSON.parse(raw) as { date: string; setup?: string; warnings?: string[]; sources?: number; events: (Omit<CalEvent, "start" | "end"> & { start: string; end: string })[] };
+      if (c.date === ctx.local.date && c.setup === setupKey(conns, await ctx.setting("calendar", "ical_sources"))) {
         return { events: c.events.map((e) => ({ ...e, start: new Date(e.start), end: new Date(e.end) })), warnings: c.warnings ?? [], sources: c.sources ?? 1 };
       }
     } catch { /* refetch */ }
   }
-  return todayEvents(ctx);
+  return todayEvents(ctx, conns);
 }
 
 const hm = (ctx: Ctx, d: Date) => localParts(d, ctx.tz).time;
