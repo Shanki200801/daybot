@@ -42,13 +42,14 @@ class CtxStore extends Store {
   }
 }
 
-function budgeted(f: typeof fetch, limit: number): typeof fetch {
+/** One counter shared by deps.fetch and deps.board.fetch: Cloudflare counts both toward the subrequest limit. */
+function budgeter(limit: number): <F extends (...a: any[]) => Promise<any>>(f: F) => F {
   let used = 0;
-  return ((input: RequestInfo | URL, init?: RequestInit) => {
+  return (f) => ((...args: any[]) => {
     if (used >= limit) return Promise.reject(new Error(`subrequest budget of ${limit} reached`));
     used++;
-    return f(input, init);
-  }) as typeof fetch;
+    return f(...args);
+  }) as unknown as typeof f;
 }
 
 /** Built on first use, so a tick that sends nothing never decrypts the bot token. */
@@ -65,8 +66,13 @@ function lazyTransport(make: () => Promise<Transport>): Transport {
   };
 }
 
-export async function buildCtx(env: Env, rawDeps: Deps): Promise<Ctx> {
-  const deps: Deps = { ...rawDeps, fetch: budgeted(rawDeps.fetch, FETCH_BUDGET) };
+export async function buildCtx(env: Env, rawDeps: Deps, fetchBudget = FETCH_BUDGET): Promise<Ctx> {
+  const spend = budgeter(fetchBudget);
+  const deps: Deps = { ...rawDeps, fetch: spend(rawDeps.fetch) };
+  if (rawDeps.board) {
+    const b = rawDeps.board;
+    deps.board = { ...b, fetch: spend(b.fetch.bind(b)) } as Fetcher;
+  }
   const seen: string[] = [env.APP_KEY, env.SESSION_SECRET, env.GOOGLE_CLIENT_SECRET];
   const store = new CtxStore(env.DB, env.APP_KEY, seen);
   await store.load(env.DB);

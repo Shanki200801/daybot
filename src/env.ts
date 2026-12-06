@@ -14,6 +14,8 @@ export interface Env {
   PUBLIC_URL?: string;
   /** Workers AI binding: free summaries and classification, no token needed. */
   AI?: AiBinding;
+  /** Service binding to the board worker (skips the public internet and worker-to-worker fetch limits). */
+  BOARD?: Fetcher;
 }
 
 /** Everything that touches the outside world, injectable for tests. */
@@ -22,10 +24,12 @@ export interface Deps {
   now: () => Date;
   transport?: Transport;
   ai?: AiBinding;
+  board?: Fetcher;
 }
 
 export const defaultDeps = (env?: Env): Deps => ({
   fetch: globalThis.fetch.bind(globalThis),
   now: () => new Date(),
   ai: env?.AI,
+  board: env?.BOARD,
 });
