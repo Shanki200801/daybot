@@ -108,6 +108,44 @@ describe("parseIcs", () => {
     expect(ms).toBeLessThan(60);
   });
 
+  const one = (uid: string, start: string, rrule: string, tzid = "Asia/Kolkata") => ["BEGIN:VEVENT", `UID:${uid}`, `DTSTART;TZID=${tzid}:${start}`, "DURATION:PT30M", `RRULE:${rrule}`, `SUMMARY:${uid}`, "END:VEVENT"];
+  const cal = (...evs: string[][]) => ["BEGIN:VCALENDAR", ...evs.flat(), "END:VCALENDAR"].join("\n");
+  const titlesOn = (ics: string, d: string) => parseIcs(ics, "x", day(d), TZ).map((x) => x.title).sort();
+
+  it("MONTHLY: same day of month by default, skipping months without it; BYMONTHDAY incl. negative", () => {
+    const ics = cal(one("thirty-first", "20260131T100000", "FREQ=MONTHLY"), one("rent", "20260107T090000", "FREQ=MONTHLY;BYMONTHDAY=7"), one("last-day", "20260131T180000", "FREQ=MONTHLY;BYMONTHDAY=-1"));
+    expect(titlesOn(ics, "2026-12-31")).toEqual(["last-day", "thirty-first"]);
+    expect(titlesOn(ics, "2026-11-30")).toEqual(["last-day"]); // November has no 31st
+    expect(titlesOn(ics, "2026-12-07")).toEqual(["rent"]);
+  });
+
+  it("MONTHLY BYDAY with an ordinal: 2nd Tuesday, last Friday", () => {
+    const ics = cal(one("second-tue", "20260908T100000", "FREQ=MONTHLY;BYDAY=2TU"), one("last-fri", "20260925T170000", "FREQ=MONTHLY;BYDAY=-1FR"));
+    expect(titlesOn(ics, "2026-12-08")).toEqual(["second-tue"]);
+    expect(titlesOn(ics, "2026-12-01")).toEqual([]); // 1st Tuesday
+    expect(titlesOn(ics, "2026-12-25")).toEqual(["last-fri"]);
+    expect(titlesOn(ics, "2026-12-18")).toEqual([]);
+  });
+
+  it("MONTHLY honours INTERVAL and COUNT", () => {
+    const ics = cal(one("quarterly", "20260906T100000", "FREQ=MONTHLY;INTERVAL=3"), one("three", "20261006T100000", "FREQ=MONTHLY;COUNT=3"), one("two", "20261006T110000", "FREQ=MONTHLY;COUNT=2"));
+    expect(titlesOn(ics, "2026-12-06")).toEqual(["quarterly", "three"]);
+    expect(titlesOn(ics, "2026-11-06")).toEqual(["three", "two"]);
+  });
+
+  it("YEARLY: same date each year, INTERVAL, and BYMONTH + BYDAY", () => {
+    const ics = cal(one("birthday", "20201206T090000", "FREQ=YEARLY"), one("biennial", "20211206T090000", "FREQ=YEARLY;INTERVAL=2"), one("thanksgiving", "20201126T120000", "FREQ=YEARLY;BYMONTH=11;BYDAY=4TH"));
+    expect(titlesOn(ics, "2026-12-06")).toEqual(["birthday"]);
+    expect(titlesOn(ics, "2027-12-06")).toEqual(["biennial", "birthday"]);
+    expect(titlesOn(ics, "2026-11-26")).toEqual(["thanksgiving"]);
+  });
+
+  it("Windows timezone names (Outlook feeds) map to IANA zones", () => {
+    const ics = cal(one("outlook", "20261206T100000", "FREQ=DAILY;COUNT=1", "India Standard Time"), one("pst", "20261206T080000", "FREQ=DAILY;COUNT=1", "Pacific Standard Time"));
+    const out = parseIcs(ics, "x", localDayRange("2026-12-06", "UTC"), "UTC");
+    expect(out.map((x) => `${x.title}@${x.start.toISOString()}`)).toEqual(["outlook@2026-12-06T04:30:00.000Z", "pst@2026-12-06T16:00:00.000Z"]);
+  });
+
   it("handles DAILY with COUNT and UNTIL", () => {
     const ics = ["BEGIN:VCALENDAR", "BEGIN:VEVENT", "UID:d", "DTSTART:20261205T030000Z", "DTEND:20261205T033000Z", "RRULE:FREQ=DAILY;COUNT=2", "SUMMARY:Gym", "END:VEVENT",
       "BEGIN:VEVENT", "UID:u", "DTSTART:20261201T040000Z", "DTEND:20261201T043000Z", "RRULE:FREQ=DAILY;INTERVAL=2;UNTIL=20261207T000000Z", "SUMMARY:Alt", "END:VEVENT", "END:VCALENDAR"].join("\n");

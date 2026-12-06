@@ -35,6 +35,23 @@ function parseLine(line: string): Prop | null {
 
 const unescape = (v: string) => v.replace(/\\n/gi, " ").replace(/\\([,;\\])/g, "$1").trim();
 
+/** Windows zone names (Outlook / Exchange feeds) → IANA. The common ones; others fall back to the owner's zone. */
+const WINDOWS_TZ: Record<string, string> = {
+  "India Standard Time": "Asia/Kolkata", "Sri Lanka Standard Time": "Asia/Colombo", "Nepal Standard Time": "Asia/Kathmandu",
+  "Pacific Standard Time": "America/Los_Angeles", "Mountain Standard Time": "America/Denver", "US Mountain Standard Time": "America/Phoenix",
+  "Central Standard Time": "America/Chicago", "Eastern Standard Time": "America/New_York", "Atlantic Standard Time": "America/Halifax",
+  "GMT Standard Time": "Europe/London", "Greenwich Standard Time": "Atlantic/Reykjavik", "UTC": "UTC", "Coordinated Universal Time": "UTC",
+  "W. Europe Standard Time": "Europe/Berlin", "Romance Standard Time": "Europe/Paris", "Central Europe Standard Time": "Europe/Budapest",
+  "Central European Standard Time": "Europe/Warsaw", "E. Europe Standard Time": "Europe/Chisinau", "FLE Standard Time": "Europe/Kiev",
+  "GTB Standard Time": "Europe/Bucharest", "Russian Standard Time": "Europe/Moscow", "Turkey Standard Time": "Europe/Istanbul",
+  "Arabian Standard Time": "Asia/Dubai", "Arab Standard Time": "Asia/Riyadh", "Israel Standard Time": "Asia/Jerusalem",
+  "Pakistan Standard Time": "Asia/Karachi", "Bangladesh Standard Time": "Asia/Dhaka", "SE Asia Standard Time": "Asia/Bangkok",
+  "Singapore Standard Time": "Asia/Singapore", "China Standard Time": "Asia/Shanghai", "Taipei Standard Time": "Asia/Taipei",
+  "Tokyo Standard Time": "Asia/Tokyo", "Korea Standard Time": "Asia/Seoul", "W. Australia Standard Time": "Australia/Perth",
+  "AUS Eastern Standard Time": "Australia/Sydney", "E. Australia Standard Time": "Australia/Brisbane", "New Zealand Standard Time": "Pacific/Auckland",
+  "SA Pacific Standard Time": "America/Bogota", "E. South America Standard Time": "America/Sao_Paulo", "South Africa Standard Time": "Africa/Johannesburg",
+};
+
 const tzOk = new Map<string, boolean>();
 function validTz(tz: string | undefined): tz is string {
   if (!tz) return false;
@@ -49,7 +66,8 @@ function validTz(tz: string | undefined): tz is string {
 /** One DTSTART/DTEND/EXDATE value → instant plus its wall-clock form in the event's zone. */
 function stamp(value: string, params: Record<string, string>, fallbackTz: string): Stamp | null {
   const v = value.trim();
-  const tz = validTz(params.TZID) ? params.TZID : fallbackTz;
+  const tzid = params.TZID ? (WINDOWS_TZ[params.TZID] ?? params.TZID) : undefined;
+  const tz = validTz(tzid) ? tzid : fallbackTz;
   let m = /^(\d{4})(\d{2})(\d{2})$/.exec(v);
   if (m || params.VALUE === "DATE") {
     m ??= /^(\d{4})(\d{2})(\d{2})/.exec(v);
@@ -78,6 +96,26 @@ function duration(v: string): number {
 
 const dayNum = (date: string) => Date.UTC(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)) / 86400e3;
 const weekdayOf = (date: string) => new Date(dayNum(date) * 86400e3).getUTCDay();
+const daysInMonth = (y: number, m: number) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+
+interface DayRule { ord: number; wd: number } // ord 0 = every such weekday
+function dayRules(byday: string | undefined): DayRule[] {
+  const out: DayRule[] = [];
+  for (const t of (byday ?? "").split(",")) {
+    const m = /^([+-]?\d+)?(SU|MO|TU|WE|TH|FR|SA)$/.exec(t.trim());
+    if (m) out.push({ ord: m[1] ? parseInt(m[1], 10) : 0, wd: WEEKDAY[m[2]] });
+  }
+  return out;
+}
+/** Does `date` match a BYDAY rule, counting the nth weekday within its month or its year? */
+function dayRuleHit(rules: DayRule[], date: string, scope: "month" | "year"): boolean {
+  const y = +date.slice(0, 4), m = +date.slice(5, 7), d = +date.slice(8, 10);
+  const wd = weekdayOf(date);
+  const pos = scope === "month" ? d : dayNum(date) - dayNum(`${y}-01-01`) + 1;
+  const len = scope === "month" ? daysInMonth(y, m) : dayNum(`${y + 1}-01-01`) - dayNum(`${y}-01-01`);
+  return rules.some((r) => r.wd === wd && (r.ord === 0 || (r.ord > 0 ? Math.floor((pos - 1) / 7) + 1 === r.ord : Math.floor((len - pos) / 7) + 1 === -r.ord)));
+}
+const nums = (v: string | undefined) => (v ?? "").split(",").map((x) => parseInt(x, 10)).filter((n) => Number.isFinite(n) && n !== 0);
 
 interface RawEvent { props: Prop[] }
 
@@ -187,23 +225,42 @@ export function parseIcs(text: string, source: string, range: Range, tz: string,
     const startWeek = Math.floor((startDay - ((weekdayOf(s.start.date) + 6) % 7)) / 7); // weeks start Monday
     const endDay = dayNum(lastDate) + 1; // +1: a UTC- or other-zone series can land on the next local day
 
-    if (freq !== "DAILY" && freq !== "WEEKLY") {
+    if (freq !== "DAILY" && freq !== "WEEKLY" && freq !== "MONTHLY" && freq !== "YEARLY") {
       const e = new Date(s.start.at.getTime() + s.durMs);
       if (!s.ex.has(s.start.at.getTime()) && overlaps(s.start.at, e, s.base.allDay)) out.push({ ...s.base, id: `${s.uid}@${s.start.at.toISOString()}`, start: s.start.at, end: e });
       continue;
     }
+    const sy = +s.start.date.slice(0, 4), sm = +s.start.date.slice(5, 7), sd = +s.start.date.slice(8, 10);
+    const rules = dayRules(s.rrule.BYDAY);
+    const monthDays = nums(s.rrule.BYMONTHDAY);
+    const months = nums(s.rrule.BYMONTH);
+    const hit = (d: number, date: string): boolean => {
+      if (freq === "DAILY") return (d - startDay) % interval === 0;
+      if (freq === "WEEKLY") {
+        const wk = Math.floor((d - ((weekdayOf(date) + 6) % 7)) / 7);
+        return (wk - startWeek) % interval === 0 && days.has(weekdayOf(date));
+      }
+      const y = +date.slice(0, 4), m = +date.slice(5, 7), dd = +date.slice(8, 10);
+      const dim = daysInMonth(y, m);
+      const dayOk = () => monthDays.length ? monthDays.some((n) => (n > 0 ? n : dim + 1 + n) === dd) : true;
+      if (freq === "MONTHLY") {
+        if (((y - sy) * 12 + (m - sm)) % interval !== 0) return false;
+        if (monthDays.length || rules.length) return dayOk() && (!rules.length || dayRuleHit(rules, date, "month"));
+        return dd === sd;
+      }
+      // YEARLY
+      if ((y - sy) % interval !== 0) return false;
+      if (months.length && !months.includes(m)) return false;
+      if (monthDays.length || rules.length) return dayOk() && (!rules.length || dayRuleHit(rules, date, months.length ? "month" : "year"));
+      return m === (months.length ? m : sm) && dd === sd;
+    };
 
     let n = 0;
     // COUNT needs every instance from the start; otherwise skip straight to the range.
     const from = count === Infinity ? Math.max(startDay, firstDay) : startDay;
     for (let d = from, steps = 0; d <= endDay && n < count && steps < MAX_STEPS; d++, steps++) {
       const date = new Date(d * 86400e3).toISOString().slice(0, 10);
-      if (freq === "DAILY") {
-        if ((d - startDay) % interval !== 0) continue;
-      } else {
-        const wk = Math.floor((d - ((weekdayOf(date) + 6) % 7)) / 7);
-        if ((wk - startWeek) % interval !== 0 || !days.has(weekdayOf(date))) continue;
-      }
+      if (!hit(d, date)) continue;
       const at = s.base.allDay ? zonedToUtc(date, "00:00", tz) : zonedToUtc(date, s.start.time, s.start.tz);
       if (at.getTime() < s.start.at.getTime()) continue;
       if (at.getTime() > until) break;
