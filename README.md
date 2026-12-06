@@ -60,3 +60,12 @@ npm test && npm run typecheck
 - Calendar data is cached for 5 minutes.
 - At most a handful of GitHub Models calls go out per day; quiet days use none.
 - If the AI is unavailable, the digest falls back to plain counts.
+
+## Privacy
+
+Each daybot instance is private to the person who deploys it. It runs in that person's own Cloudflare account and nobody else operates it.
+
+- **Google:** daybot asks for your email (to check that you are the owner) and read-only access to the calendars you connect. It reads only today's events, to build your digest and meeting reminders. Nothing is written to your calendars.
+- **Storage:** tokens are encrypted (AES-GCM) in the instance's own D1 database. Today's events are cached for a few minutes. Nothing is sent to the authors of daybot.
+- **Third parties:** your digest goes to your own Telegram chat. If AI summaries are on, GitHub activity counts and titles are sent to GitHub Models under your own token.
+- **Removal:** revoke access at <https://myaccount.google.com/permissions>, or delete the Worker and its D1 database to erase everything.
