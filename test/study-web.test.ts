@@ -37,25 +37,22 @@ beforeEach(async () => {
   await e.DB.exec("DELETE FROM settings; DELETE FROM kv; DELETE FROM study;");
 });
 
-describe("study pages: owner only", () => {
-  it("anonymous and non-owner requests go to /login", async () => {
-    for (const path of ["/study", "/study/dsa-01"]) {
-      for (const cookie of [null, await cookieFor("someone@example.com")]) {
-        const r = await get(path, FX, cookie);
-        expect(r.status, path).toBe(302);
-        expect(r.headers.get("location")).toBe("/login");
-      }
+describe("study pages: writes are owner only", () => {
+  it("anonymous and non-owner POSTs go to /login and change nothing", async () => {
+    for (const cookie of [null, await cookieFor("someone@example.com")]) {
+      const p = await post("/study/dsa-01", { do: "got" }, { cookie, csrf: "none" });
+      expect(p.status).toBe(302);
+      expect(p.headers.get("location")).toBe("/login");
+      const withCsrf = await post("/study/dsa-01", { do: "got" }, { cookie });
+      expect(withCsrf.status).toBe(302);
     }
-    const p = await post("/study/dsa-01", { do: "got" }, { cookie: null, csrf: "none" });
-    expect(p.status).toBe(302);
     expect(await row("dsa-01")).toBeNull();
   });
 
   it("is routed from the main fetch handler", async () => {
     for (const path of ["/study", "/study/dsa-01"]) {
       const r = await handleFetch(new Request(`https://daybot.test${path}`), e, deps());
-      expect(r.status).toBe(302);
-      expect(r.headers.get("location")).toBe("/login");
+      expect(r.status).toBe(200);
     }
   });
 });
@@ -171,5 +168,79 @@ describe("study Got it / Again forms", () => {
     expect((await post("/study/dsa-01", { do: "delete" })).status).toBe(400);
     expect((await post("/study/nope-01", { do: "got" })).status).toBe(404);
     expect(await row("dsa-01")).toBeNull();
+  });
+});
+
+describe("study pages: public, read-only for visitors", () => {
+  const noStyle = (h: string) => h.replace(/<style>[\s\S]*?<\/style>/, "");
+  const visitors = async () => [null, await cookieFor("someone@example.com")];
+  const OWNERISH = [/href="\/setup"/, /href="\/board"/, /href="\/logout"/, /<form/, /name="csrf"/, /name="do"/, /Delivered/, /Due for review/, /Coming up/, /badge/, />Got it</, /Again/];
+
+  it("the library lists every lesson by track in pack order, with summaries and no owner data", async () => {
+    await seed("dsa-01", 1, "2026-12-05", "got");
+    for (const cookie of await visitors()) {
+      const r = await get("/study", FX, cookie);
+      expect(r.status).toBe(200);
+      const html = await r.text();
+      const at = (s: string) => { const i = html.indexOf(s); expect(i, s).toBeGreaterThan(-1); return i; };
+      expect(at("Data structures &amp; patterns")).toBeLessThan(at("System design"));
+      expect(at("System design")).toBeLessThan(at("Long reads"));
+      expect(html).toContain('href="/study/dsa-01"');
+      expect(html).toContain('href="/study/sd-01"');
+      expect(html).toContain('href="/study/read-01"');
+      expect(html).toContain("Trade memory for time");
+      expect(html).toContain('href="/login"');
+      for (const re of OWNERISH) expect(noStyle(html), String(re)).not.toMatch(re);
+      expect(html).not.toContain("lessons delivered");
+    }
+  });
+
+  it("a lesson shows the body, the answer in <details>, the reads and prev/next within its track, with no forms or status", async () => {
+    const more: Lesson[] = [...FX, { ...FX[0]!, id: "dsa-02", num: 2, title: "Second dsa" }];
+    const html = await (await get("/study/dsa-01", more, null)).text();
+    expect(html).toContain("<h1>Hash maps &amp; &lt;the&gt; two-sum pattern</h1>");
+    expect(html).toContain("<h2>The idea</h2>");
+    expect(html).toMatch(/<details>\s*<summary>[^<]*<\/summary>/);
+    expect(html).toContain('rel="next" href="/study/dsa-02"');
+    expect(html).not.toContain('rel="prev"');
+    expect(html).not.toContain('href="/study/sd-01"'); // other tracks are not neighbours
+    for (const re of OWNERISH) expect(noStyle(html), String(re)).not.toMatch(re);
+    const mid = await (await get("/study/dsa-02", more, null)).text();
+    expect(mid).toContain('rel="prev" href="/study/dsa-01"');
+    expect(mid).not.toContain('rel="next"');
+    const sd = await (await get("/study/sd-01", FX, null)).text();
+    expect(sd).toContain("request coalescing");
+    expect(sd).toContain('href="https://example.com/stampede"');
+  });
+
+  it("a visitor never changes progress, and an unknown lesson is a 404", async () => {
+    expect((await post("/study/dsa-01", { do: "got" }, { cookie: null, csrf: "none" })).status).toBe(302);
+    expect(await row("dsa-01")).toBeNull();
+    expect((await get("/study/nope", FX, null)).status).toBe(404);
+  });
+
+  it("keeps the strict CSP and sends link-preview tags, escaped", async () => {
+    const evil: Lesson = { ...FX[0]!, id: "dsa-09", title: 'T"><script>x</script>', summary: `S"><meta property="og:x" content='<b>` };
+    const r = await get("/study/dsa-09", [evil], null);
+    const html = await r.text();
+    expect(r.headers.get("content-security-policy")).toContain("default-src 'none'; img-src 'self'");
+    expect(html).toContain('<meta name="description" content="S&quot;&gt;&lt;meta property=&quot;og:x&quot; content=&#39;&lt;b&gt;">');
+    expect(html).toContain('<meta property="og:title" content="T&quot;&gt;&lt;script&gt;x&lt;/script&gt; · daybot study">');
+    expect(html).toContain('<meta property="og:description" content="S&quot;');
+    expect(html).toContain('<meta property="og:type" content="article">');
+    expect(html).not.toMatch(/<script|<b>|<meta property="og:x"/);
+    const lib = await (await get("/study", FX, null)).text();
+    expect(lib).toContain('<meta property="og:type" content="website">');
+    expect(lib).toContain('<meta name="description" content="A pack of short');
+  });
+
+  it("the owner still sees status, forms and Setup", async () => {
+    await seed("dsa-01", 1, "2026-12-05", "got");
+    const lib = await (await get("/study")).text();
+    expect(lib).toContain('href="/setup"');
+    expect(lib).toContain("Delivered");
+    const lesson = await (await get("/study/dsa-01")).text();
+    expect(lesson).toContain('name="csrf"');
+    expect(lesson).toContain('href="/setup"');
   });
 });
