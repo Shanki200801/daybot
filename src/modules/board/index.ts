@@ -101,7 +101,7 @@ export const boardModule: Module = {
       const cfg = await boardConfig(ctx);
       const s = cfg ? await boardSection(ctx) : null;
       if (!cfg || !s) return void (await sendSafe(ctx, { text: "Board isn't set up yet — add its URL and token on the setup page." }));
-      await sendSafe(ctx, { sections: [{ heading: s.heading, lines: s.lines }], buttons: [[{ label: "Open board", url: `${cfg.url}/b/ideas` }]] });
+      await sendSafe(ctx, { sections: [{ heading: s.heading, lines: s.lines }], buttons: [[{ label: "Open board", url: `${cfg.url}/all` }]] });
     },
   }],
   digest: boardSection,
