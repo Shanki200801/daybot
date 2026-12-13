@@ -46,7 +46,7 @@ export async function handleFetch(req: Request, env: Env, deps: Deps): Promise<R
 
   if (path === "/setup") return req.method === "POST" ? postSetup(req, env, deps) : getSetup(req, env, deps);
 
-  if (path === "/study" || path.startsWith("/study/")) return handleStudy(req, env, deps);
+  if (path === "/study" || path.startsWith("/study/")) return handleStudy(req);
 
   if (path === "/board" || path === "/") {
     const owner = await requireOwner(req, env, deps);
