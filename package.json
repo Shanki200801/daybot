@@ -6,7 +6,6 @@
     "doc": "docs"
   },
   "scripts": {
-    "build:study": "node scripts/build-study.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
     "dev": "wrangler dev",
