@@ -13,10 +13,27 @@ const e = testEnv();
 const store = () => new Store(e.DB, e.APP_KEY);
 let t: FakeTransport;
 
-// 2026-12-06 is a Sunday. 08:30 in Asia/Kolkata (the default timezone) is 03:00Z.
-const SUN_0830 = "2026-12-06T03:00:00Z";
+// 2026-12-07 is a Monday. 08:30 in Asia/Kolkata (the default timezone) is 03:00Z.
 const MON_0830 = "2026-12-07T03:00:00Z";
 const day = (n: number) => new Date(Date.parse(MON_0830) + n * 86400e3).toISOString();
+
+const STRATA = "https://strata-learn.vercel.app";
+const STRATA_API = `${STRATA}/api/public/today-quiz`;
+const ALMANAC_API = "https://almanac-learn.vercel.app/api/public/daily-subject";
+const ALMANAC_DASHBOARD = "https://almanac-learn.vercel.app/dashboard";
+const POINTER = "Today's lesson and quick questions are ready on Strata.";
+const SUBJECT = { title: "Raft <consensus> & logs", category: "Distributed systems", difficulty: "hard", estimatedMinutes: 25, description: "d", sources: [] };
+const ALMANAC_LINE = "📖 Almanac today: Raft &lt;consensus&gt; &amp; logs · Distributed systems · 25 min";
+
+type Route = (req: Request) => Response | Promise<Response>;
+
+/** Answers both remote services the morning message consults; override either route. */
+function fakeNet(over: { quiz?: Route; almanac?: Route } = {}) {
+  return fakeFetch({
+    [`GET ${STRATA_API}`]: over.quiz ?? (() => json({ number: 42 })),
+    [`GET ${ALMANAC_API}`]: over.almanac ?? (() => json({ date: "2026-12-07", subject: SUBJECT })),
+  });
+}
 
 const FX = fixtureLessons();
 const byId = (id: string) => FX.find((l) => l.id === id)!;
@@ -24,16 +41,19 @@ const clone = (l: Lesson, id: string, num: number): Lesson => ({ ...l, id, num, 
 /** dsa-01..02, sd-01..02, read-01. */
 const MORE: Lesson[] = [byId("dsa-01"), clone(byId("dsa-01"), "dsa-02", 2), byId("sd-01"), clone(byId("sd-01"), "sd-02", 2), byId("read-01")];
 
-const ctxAt = (iso: string) => buildCtx(e, testDeps({ now: fixedClock(iso), transport: t }));
+const ctxAt = (iso: string, fetch?: typeof globalThis.fetch) => buildCtx(e, testDeps({ now: fixedClock(iso), transport: t, ...(fetch ? { fetch } : {}) }));
 const action = (a: string): Incoming => ({ kind: "action", action: a, chat: "1", ref: { transport: "fake", chat: "1", ids: [1] } } as unknown as Incoming);
 const row = (id: string) => e.DB.prepare("SELECT * FROM study WHERE id = ?").bind(id).first<{ status: string; due: string | null; sent_date: string }>();
 const sentIds = async () => (await e.DB.prepare("SELECT id FROM study ORDER BY sent_at, rowid").all<{ id: string }>()).results.map((r) => r.id);
 
-async function send(iso: string, lessons: readonly Lesson[] = FX) {
-  await makeStudyModule(lessons).runSchedule!(await ctxAt(iso), "send");
+interface Opts { lessons?: readonly Lesson[]; fetch?: typeof globalThis.fetch }
+
+async function send(iso: string, opts: Opts = {}) {
+  await makeStudyModule(opts.lessons ?? FX).runSchedule!(await ctxAt(iso, opts.fetch ?? fakeNet()), "send");
 }
-async function now(iso: string, lessons: readonly Lesson[] = FX) {
-  await makeStudyModule(lessons).commands![0]!.run(await ctxAt(iso), "");
+async function now(iso: string, opts: Opts = {}) {
+  const cmd = makeStudyModule(opts.lessons ?? FX).commands!.find((c) => c.name === "study")!;
+  await cmd.run(await ctxAt(iso, opts.fetch ?? fakeNet()), "");
 }
 async function tap(a: string, iso = MON_0830, lessons: readonly Lesson[] = FX) {
   const [, name, arg] = a.split(":");
@@ -42,7 +62,6 @@ async function tap(a: string, iso = MON_0830, lessons: readonly Lesson[] = FX) {
 
 beforeEach(async () => {
   await e.DB.exec("DELETE FROM settings; DELETE FROM schedule_runs; DELETE FROM kv; DELETE FROM study;");
-  await store().set("core", "public_url", "https://daybot.test");
   t = new FakeTransport();
 });
 
@@ -88,98 +107,98 @@ describe("study: track picking", () => {
   });
 });
 
-describe("study: morning send", () => {
+describe("study: morning message", () => {
   it("runs once at 08:30 by default (in the owner's timezone)", async () => {
-    await runDue(await ctxAt("2026-12-07T02:59:00Z"), [makeStudyModule(FX)]);
+    await runDue(await ctxAt("2026-12-07T02:59:00Z", fakeNet()), [makeStudyModule(FX)]);
     expect(t.sent).toHaveLength(0);
-    await runDue(await ctxAt(MON_0830), [makeStudyModule(FX)]);
-    await runDue(await ctxAt("2026-12-07T03:05:00Z"), [makeStudyModule(FX)]);
+    await runDue(await ctxAt(MON_0830, fakeNet()), [makeStudyModule(FX)]);
+    await runDue(await ctxAt("2026-12-07T03:05:00Z", fakeNet()), [makeStudyModule(FX)]);
     expect(t.sent).toHaveLength(1);
   });
 
   it("respects study.time", async () => {
     await store().set("study", "time", "09:00");
-    await runDue(await ctxAt(MON_0830), [makeStudyModule(FX)]);
+    await runDue(await ctxAt(MON_0830, fakeNet()), [makeStudyModule(FX)]);
     expect(t.sent).toHaveLength(0);
-    await runDue(await ctxAt("2026-12-07T03:30:00Z"), [makeStudyModule(FX)]);
+    await runDue(await ctxAt("2026-12-07T03:30:00Z", fakeNet()), [makeStudyModule(FX)]);
     expect(t.sent).toHaveLength(1);
   });
 
-  it("decides weekday vs weekend in the owner's timezone", async () => {
-    // Sunday 20:00Z is already Monday 01:30 in Asia/Kolkata.
-    await send("2026-12-06T20:00:00Z");
-    expect(await sentIds()).toEqual(["dsa-01"]);
-    await e.DB.exec("DELETE FROM study");
-    await store().set("core", "timezone", "UTC");
-    await send("2026-12-06T20:00:00Z");
-    expect(await sentIds()).toEqual(["read-01"]);
-  });
-
-  it("Saturday and Sunday are both weekend days", async () => {
-    await send("2026-12-05T03:00:00Z"); // Sat
-    await e.DB.exec("DELETE FROM study");
-    await send(SUN_0830);
-    expect(t.sent.map((m) => m.title)).toEqual(["📚 Long read: The Dynamo paper", "📚 Long read: The Dynamo paper"]);
-  });
-
-  it("the message: track and title, summary, question, Read/Got it/Again; everything escaped", async () => {
-    await send(MON_0830);
+  it("the message: Strata title, pointer, quiz number, Almanac line and buttons", async () => {
+    const f = fakeNet({ quiz: () => json({ number: 42 }) });
+    await send(MON_0830, { fetch: f });
     expect(t.sent).toHaveLength(1);
     const m = t.sent[0]!;
     expect(m.html).toBe(true);
-    expect(m.title).toBe("📚 DSA: Hash maps &amp; &lt;the&gt; two-sum pattern");
-    expect(m.text).toBe("Trade memory for time: remember what you have seen so each lookup is O(1).\n\n❓ Why does two-sum with a hash map run in O(n) and not O(n²)?");
+    expect(m.title).toBe("📚 Strata · Mon 7 Dec");
+    expect(m.text).toBe(`${POINTER}\n🧩 Daily quiz #42 is up: ten questions, the same for everyone.\n\n${ALMANAC_LINE}`);
     expect(m.buttons).toEqual([
-      [{ label: "📖 Read", url: "https://daybot.test/study/dsa-01" }, { label: "📖 Almanac", url: "https://almanac-learn.vercel.app/dashboard" }],
-      [{ label: "✅ Got it", action: "study:got:dsa-01" }, { label: "🔁 Again", action: "study:again:dsa-01" }],
+      [{ label: "📖 Open today", url: `${STRATA}/today` }, { label: "🧩 Quiz #42", url: `${STRATA}/quiz` }],
+      [{ label: "📖 Almanac", url: ALMANAC_DASHBOARD }],
     ]);
-    const r = await row("dsa-01");
-    expect(r).toMatchObject({ status: "sent", sent_date: "2026-12-07" });
-  });
-
-  it("track labels for design and read", async () => {
-    await send(SUN_0830);
-    expect(t.sent[0]!.title).toBe("📚 Long read: The Dynamo paper");
-    await send(MON_0830);
-    await send(day(1));
-    expect(t.sent[2]!.title).toBe("📚 System design: Caching: strategies and stampedes");
-  });
-
-  it("uses PUBLIC_URL when no origin was saved, and leaves Read out when neither is known", async () => {
-    await e.DB.exec("DELETE FROM settings");
-    const t2 = new FakeTransport();
-    const ctx = await buildCtx({ ...e, PUBLIC_URL: "https://bot.example/" }, testDeps({ now: fixedClock(MON_0830), transport: t2 }));
-    await makeStudyModule(FX).runSchedule!(ctx, "send");
-    expect(t2.sent[0]!.buttons![0]![0]).toEqual({ label: "📖 Read", url: "https://bot.example/study/dsa-01" });
-    await send(day(1));
-    expect(t.sent[0]!.buttons).toEqual([
-      [{ label: "📖 Almanac", url: "https://almanac-learn.vercel.app/dashboard" }],
-      [{ label: "✅ Got it", action: "study:got:sd-01" }, { label: "🔁 Again", action: "study:again:sd-01" }],
-    ]);
-  });
-
-  it("every callback fits Telegram's 64 bytes, including tgnotify's \"a:\" prefix", async () => {
-    const bytes = (s: string) => new TextEncoder().encode(s).length;
-    const edge = clone(byId("dsa-01"), "dsa-" + "1".repeat(49), 9); // "a:study:again:" + 53 = 67 bytes, "a:study:got:" + 53 = 65
-    await send(MON_0830, [edge]);
-    const actions = t.sent[0]!.buttons!.flat().flatMap((b) => ("action" in b ? [b.action] : []));
-    expect(actions).toEqual([]);
-    const ok = clone(byId("dsa-01"), "dsa-" + "1".repeat(46), 9); // "a:study:again:" + 50 = 64
-    await send(day(1), [ok]);
-    const fine = t.sent[1]!.buttons!.flat().flatMap((b) => ("action" in b ? [b.action] : []));
-    expect(fine).toHaveLength(2);
-    for (const a of fine) expect(bytes(`a:${a}`)).toBeLessThanOrEqual(64);
-  });
-
-  it("a failed send doesn't mark the lesson, so the retry sends it again", async () => {
-    t.send = async () => { throw new Error("telegram down"); };
-    await expect(send(MON_0830)).rejects.toThrow();
     expect(await sentIds()).toEqual([]);
   });
 
-  it("zero lessons: nothing is sent", async () => {
-    await send(MON_0830, []);
-    expect(t.sent).toHaveLength(0);
+  it("falls back to Today's quiz and leaves the quiz line out on 404, a bad shape or a thrown fetch", async () => {
+    const cases: Record<string, Route> = {
+      "404": () => json({ error: "none" }, 404),
+      "number as string": () => json({ number: "2" }),
+      "zero": () => json({ number: 0 }),
+      throws: () => { throw new DOMException("timed out", "TimeoutError"); },
+    };
+    for (const [name, quiz] of Object.entries(cases)) {
+      t = new FakeTransport();
+      await send(MON_0830, { fetch: fakeNet({ quiz }) });
+      expect(t.sent, name).toHaveLength(1);
+      const m = t.sent[0]!;
+      expect(m.title, name).toBe("📚 Strata · Mon 7 Dec");
+      expect(m.text, name).toContain(POINTER);
+      expect(m.text, name).not.toContain("Daily quiz");
+      expect(m.buttons![0]![1], name).toEqual({ label: "🧩 Today's quiz", url: `${STRATA}/quiz` });
+    }
+  });
+
+  it("asks Strata for the owner's local date while Almanac still asks the UTC date", async () => {
+    const f = fakeNet();
+    await send("2026-12-07T19:00:00Z", { fetch: f }); // 00:30 IST on the 8th, still the 7th in UTC
+    const dates = (base: string) => f.calls.filter((r) => r.url.startsWith(base)).map((r) => new URL(r.url).searchParams.get("date"));
+    expect(dates(STRATA_API)).toEqual(["2026-12-08"]);
+    expect(dates(ALMANAC_API)).toEqual(["2026-12-07"]);
+    expect(t.sent[0]!.title).toBe("📚 Strata · Tue 8 Dec");
+  });
+
+  it("passes a timeout signal to Strata", async () => {
+    let signal: AbortSignal | null | undefined;
+    const f = ((u: string | URL | Request, init?: RequestInit) => {
+      const url = String(u);
+      if (url.startsWith(STRATA_API)) signal = init?.signal;
+      return Promise.resolve(url.startsWith(STRATA_API) ? json({ number: 3 }) : json({ subject: SUBJECT }));
+    }) as unknown as typeof fetch;
+    await send(MON_0830, { fetch: f });
+    expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("the setting turns the Almanac line, button and fetch off", async () => {
+    await store().set("study", "almanac", "off");
+    const f = fakeNet();
+    await send(MON_0830, { fetch: f });
+    expect(f.calls.map((r) => r.url.split("?")[0])).toEqual([STRATA_API]);
+    expect(t.sent[0]!.text).toBe(`${POINTER}\n🧩 Daily quiz #42 is up: ten questions, the same for everyone.`);
+    expect(t.sent[0]!.buttons).toEqual([
+      [{ label: "📖 Open today", url: `${STRATA}/today` }, { label: "🧩 Quiz #42", url: `${STRATA}/quiz` }],
+    ]);
+  });
+
+  it("/study sends the same message on demand and doesn't stop the morning send", async () => {
+    const f = fakeNet({ quiz: () => json({ number: 7 }) });
+    await now("2026-12-07T01:00:00Z", { fetch: f });
+    expect(t.sent).toHaveLength(1);
+    await runDue(await ctxAt(MON_0830, f), [makeStudyModule(FX)]);
+    expect(t.sent).toHaveLength(2);
+    expect(t.sent[1]!.title).toBe(t.sent[0]!.title);
+    expect(t.sent[1]!.text).toBe(t.sent[0]!.text);
+    expect(t.sent[1]!.buttons).toEqual(t.sent[0]!.buttons);
+    expect(await sentIds()).toEqual([]);
   });
 });
 
@@ -190,46 +209,10 @@ describe("study: Got it / Again", () => {
     expect(await row("dsa-01")).toMatchObject({ status: "got", due: null });
   });
 
-  it("Again re-queues it 3 days later, with a 🔁 Review line on that morning only from then on", async () => {
-    await send(MON_0830); // dsa-01
+  it("Again re-queues it 3 days later", async () => {
+    await send(MON_0830);
     expect(await tap("study:again:dsa-01")).toBe("🔁 Again on Thu 10 Dec");
     expect(await row("dsa-01")).toMatchObject({ status: "again", due: "2026-12-10" });
-    await send(day(1)); // Tue: sd-01
-    await send(day(2)); // Wed: nothing new on a weekday but read-01
-    expect(t.sent.map((m) => m.text).join("\n")).not.toContain("🔁 Review");
-    await e.DB.exec("DELETE FROM study WHERE id != 'dsa-01'");
-    await send(day(3)); // Thu 10 Dec
-    expect(t.sent.at(-1)!.text).toContain('🔁 Review: <a href="https://daybot.test/study/dsa-01">Hash maps &amp; &lt;the&gt; two-sum pattern</a>');
-    await tap("study:got:dsa-01", day(3));
-    await send(day(4));
-    expect(t.sent.at(-1)!.text).not.toContain("🔁 Review");
-  });
-
-  it("a review shows on the one morning it's due, then stops; tapping Again re-queues it", async () => {
-    await send(MON_0830); // dsa-01
-    await tap("study:again:dsa-01"); // due Thu 10 Dec
-    await send(day(3)); // Thu
-    expect(t.sent.at(-1)!.text).toContain("🔁 Review:");
-    expect(await row("dsa-01")).toMatchObject({ status: "sent", due: null });
-    let n = t.sent.length;
-    await send(day(4)); // Fri
-    expect(t.sent.slice(n).map((m) => m.text ?? "").join("\n")).not.toContain("🔁 Review");
-    expect(await tap("study:again:dsa-01", day(4))).toBe("🔁 Again on Mon 14 Dec");
-    await send(day(7)); // Mon 14 Dec
-    expect(t.sent.at(-1)!.text).toContain("🔁 Review:");
-    n = t.sent.length;
-    await send(day(8));
-    expect(t.sent.slice(n).map((m) => m.text ?? "").join("\n")).not.toContain("🔁 Review");
-  });
-
-  it("an overdue review also shows once, and /study clears what it shows", async () => {
-    await send(MON_0830);
-    await tap("study:again:dsa-01");
-    await now(day(5)); // two days overdue
-    expect(t.sent.at(-1)!.text).toContain("🔁 Review:");
-    const n = t.sent.length;
-    await now(day(5));
-    expect(t.sent.slice(n).map((m) => m.text ?? "").join("\n")).not.toContain("🔁 Review");
   });
 
   it("Again again pushes the due date out", async () => {
@@ -250,84 +233,13 @@ describe("study: Got it / Again", () => {
   });
 });
 
-describe("study: when everything has been sent", () => {
-  async function sendAll() {
-    for (const id of ["dsa-01", "sd-01", "read-01"]) {
-      await e.DB.prepare("INSERT INTO study (id, sent_at, sent_date, status) VALUES (?, 1, '2026-12-01', 'got')").bind(id).run();
-    }
-  }
-
-  it("says so once, then stays quiet unless something is due", async () => {
-    await sendAll();
-    await send(MON_0830);
-    expect(t.sent).toHaveLength(1);
-    expect(t.sent[0]!.text).toContain("every lesson");
-    await send(day(1));
-    expect(t.sent).toHaveLength(1);
-    await e.DB.exec("UPDATE study SET status = 'again', due = '2026-12-08' WHERE id = 'sd-01'");
-    await send(day(1));
-    expect(t.sent).toHaveLength(2);
-    expect(t.sent[1]!.text).toContain("🔁 Review: <a href=\"https://daybot.test/study/sd-01\">Caching: strategies and stampedes</a>");
-    expect(t.sent[1]!.text).not.toContain("every lesson");
-  });
-
-  it("the all-sent message lists what's due", async () => {
-    await sendAll();
-    await e.DB.exec("UPDATE study SET status = 'again', due = '2026-12-07' WHERE id = 'read-01'");
-    await send(MON_0830);
-    expect(t.sent[0]!.text).toContain("every lesson");
-    expect(t.sent[0]!.text).toContain("🔁 Review:");
-  });
-
-  it("a bigger pack later sends new lessons, and says 'all sent' again when they run out", async () => {
-    await sendAll();
-    await send(MON_0830);
-    await send(day(1), MORE);
-    expect(t.sent[1]!.title).toContain("DSA");
-  });
-});
-
-describe("study: /study", () => {
-  it("is registered as a command", () => {
-    expect(makeStudyModule(FX).commands!.map((c) => c.name)).toEqual(["study", "almanac"]);
-  });
-
-  it("on a Sunday it still alternates dsa and design, then falls back to read", async () => {
-    await now(SUN_0830);
-    await now(SUN_0830);
-    await now(SUN_0830);
-    expect(await sentIds()).toEqual(["dsa-01", "sd-01", "read-01"]);
-  });
-
-  it("doesn't stop the morning send", async () => {
-    await now("2026-12-07T01:00:00Z");
-    await runDue(await ctxAt(MON_0830), [makeStudyModule(FX)]);
-    expect(await sentIds()).toEqual(["dsa-01", "sd-01"]);
-  });
-
-  it("includes due reviews", async () => {
-    await send(MON_0830);
-    await tap("study:again:dsa-01");
-    await now(day(3));
-    expect(t.sent.at(-1)!.text).toContain("🔁 Review:");
-  });
-
-  it("when all are sent it always answers; with no lessons it says so", async () => {
-    await now(MON_0830, []);
-    expect(t.sent[0]!.text).toBe("No lessons yet.");
-    for (let i = 0; i < 3; i++) await now(MON_0830);
-    await now(MON_0830);
-    await now(MON_0830);
-    expect(t.sent.slice(-2).map((m) => m.text)).toEqual([expect.stringContaining("every lesson"), expect.stringContaining("every lesson")]);
-  });
-});
-
 describe("study: wiring", () => {
   it("is registered, and /study is in the command menu", async () => {
     const { modules } = await import("../src/core/registry");
     const { allCommands } = await import("../src/chat/telegram");
     expect(modules.some((m) => m.id === "study")).toBe(true);
-    expect(allCommands(modules)).toContainEqual({ command: "study", description: "Send the next study lesson now" });
+    expect(makeStudyModule(FX).commands!.map((c) => c.name)).toEqual(["study", "almanac"]);
+    expect(allCommands(modules)).toContainEqual({ command: "study", description: "Links to today's Strata set and quiz" });
   });
 
   it("a Got it tap through the Telegram webhook marks the lesson and shows a toast", async () => {
@@ -343,64 +255,6 @@ describe("study: wiring", () => {
     await handleTelegramWebhook(req, e, testDeps({ transport: t, now: fixedClock(MON_0830) }), [makeStudyModule(FX)]);
     expect(t.acks).toEqual(["✅ Got it"]);
     expect(await row("dsa-01")).toMatchObject({ status: "got" });
-  });
-});
-
-describe("study: Almanac topic", () => {
-  const API = "https://almanac-learn.vercel.app/api/public/daily-subject";
-  const subject = { title: "Raft <consensus> & logs", category: "Distributed systems", difficulty: "hard", estimatedMinutes: 25, description: "d", sources: [] };
-  async function sendWith(iso: string, fetch: typeof globalThis.fetch) {
-    const ctx = await buildCtx(e, testDeps({ now: fixedClock(iso), transport: t, fetch }));
-    await makeStudyModule(FX).runSchedule!(ctx, "send");
-  }
-  const almanacBtn = () => t.sent[0]!.buttons!.flat().filter((b) => b.label === "📖 Almanac");
-
-  it("adds the line (escaped) and the button on success", async () => {
-    const f = fakeFetch({ [`GET ${API}`]: () => json({ date: "2026-12-07", subject }) });
-    await sendWith(MON_0830, f);
-    expect(t.sent[0]!.text).toContain("📖 Almanac today: Raft &lt;consensus&gt; &amp; logs · Distributed systems · 25 min");
-    expect(almanacBtn()).toHaveLength(1);
-  });
-
-  it("asks for the UTC date: an 08:30 IST run and a 00:30 IST run both ask for the UTC calendar day", async () => {
-    const f = fakeFetch({ [`GET ${API}`]: () => json({ date: "x", subject }) });
-    await sendWith(MON_0830, f);
-    expect(new URL(f.calls[0]!.url).searchParams.get("date")).toBe("2026-12-07");
-    await e.DB.exec("DELETE FROM study");
-    const f2 = fakeFetch({ [`GET ${API}`]: () => json({ date: "x", subject }) });
-    await sendWith("2026-12-07T19:00:00Z", f2); // 00:30 IST on the 8th, still the 7th in UTC
-    expect(new URL(f2.calls[0]!.url).searchParams.get("date")).toBe("2026-12-07");
-  });
-
-  it("still sends the lesson, keeps the button and leaves the line out on 404, bad shape and timeout", async () => {
-    const bad: Record<string, typeof globalThis.fetch> = {
-      "404": fakeFetch({ [`GET ${API}`]: () => json({ error: "none" }, 404) }),
-      shape: fakeFetch({ [`GET ${API}`]: () => json({ subject: { title: 5 } }) }),
-      timeout: (async () => { throw new DOMException("timed out", "TimeoutError"); }) as unknown as typeof fetch,
-    };
-    for (const [name, f] of Object.entries(bad)) {
-      t = new FakeTransport();
-      await e.DB.exec("DELETE FROM study");
-      await sendWith(MON_0830, f);
-      expect(t.sent, name).toHaveLength(1);
-      expect(t.sent[0]!.text, name).not.toContain("Almanac");
-      expect(almanacBtn(), name).toHaveLength(1);
-    }
-  });
-
-  it("passes a timeout signal", async () => {
-    let signal: AbortSignal | null | undefined;
-    await sendWith(MON_0830, (async (_u: unknown, init?: RequestInit) => { signal = init?.signal; return json({ subject }); }) as unknown as typeof fetch);
-    expect(signal).toBeInstanceOf(AbortSignal);
-  });
-
-  it("the setting turns the line, the button and the fetch off", async () => {
-    await store().set("study", "almanac", "off");
-    const f = fakeFetch({});
-    await sendWith(MON_0830, f);
-    expect(f.calls).toHaveLength(0);
-    expect(t.sent[0]!.text).not.toContain("Almanac");
-    expect(almanacBtn()).toHaveLength(0);
   });
 });
 
