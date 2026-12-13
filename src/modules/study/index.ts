@@ -1,29 +1,16 @@
 import type { OutButton } from "tgnotify/core";
 import type { Ctx, Module } from "../../core/module";
 import { sendSafe } from "../../core/send";
-import { addDays } from "../../core/time";
 import { ALMANAC_DASHBOARD, almanacEnabled, almanacLine, almanacMessage } from "./almanac";
-import { AGAIN_DAYS, setStatus } from "./data";
-import { LESSONS } from "./lessons.gen";
 import { STRATA_QUIZ, STRATA_TODAY, fetchQuizNumber } from "./strata";
-import type { Lesson } from "./types";
 
 const DEFAULT_TIME = "08:30";
-const GONE = "That lesson isn't in the pack any more";
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 export function dayLabel(date: string): string {
   const [y, m, d] = date.split("-").map(Number);
   return `${WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d} ${MONTHS[m - 1]}`;
-}
-
-/** Got it / Again, from a button on a past lesson message. Returns the confirmation, or null for an unknown lesson. */
-export async function markLesson(ctx: Ctx, lessons: readonly Lesson[], id: string, what: "got" | "again"): Promise<string | null> {
-  if (!lessons.some((l) => l.id === id)) return null;
-  const due = what === "again" ? addDays(ctx.local.date, AGAIN_DAYS) : null;
-  await setStatus(ctx.env.DB, id, what, due, ctx.now, ctx.local.date);
-  return due ? `🔁 Again on ${dayLabel(due)}` : "✅ Got it";
 }
 
 /**
@@ -48,12 +35,8 @@ async function deliver(ctx: Ctx): Promise<void> {
   await sendSafe(ctx, { html: true, title: `📚 Strata · ${dayLabel(ctx.local.date)}`, text, buttons });
 }
 
-/**
- * The daily study nudge, linking to Strata. `lessons` (the old pack) is kept only so Got it / Again
- * buttons on past lesson messages still work until the history moves to Strata; it is injectable for tests.
- */
-export function makeStudyModule(lessons: readonly Lesson[] = LESSONS): Module {
-  const mark = (what: "got" | "again") => async (ctx: Ctx, arg: string) => (await markLesson(ctx, lessons, arg, what)) ?? GONE;
+/** The daily study nudge: a morning message (and /study) linking to Strata. */
+export function makeStudyModule(): Module {
   return {
     id: "study",
     title: "Study",
@@ -70,7 +53,6 @@ export function makeStudyModule(lessons: readonly Lesson[] = LESSONS): Module {
       { name: "study", description: "Links to today's Strata set and quiz", run: (ctx) => deliver(ctx) },
       { name: "almanac", description: "Today's Almanac subject", run: async (ctx) => void (await sendSafe(ctx, await almanacMessage(ctx))) },
     ],
-    actions: { got: mark("got"), again: mark("again") },
   };
 }
 
