@@ -19,7 +19,7 @@ nav{display:flex;gap:1rem;justify-content:flex-end}`;
 
 /** `body` must already be escaped HTML; `css` is trusted, constant page styling; `head` is extra, already-escaped <head> markup. */
 export function page(title: string, body: string, status = 200, headers: HeadersInit = {}, css = "", head = ""): Response {
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_HEAD}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${head}<style>${STYLE}${css}</style></head><body>${body}</body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8">${ICON_HEAD}<meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${head}<style>${STYLE}${css}</style><script defer src="https://tally.shashank200801.workers.dev/t.js" data-site="daybot"></script></head><body>${body}</body></html>`;
   const h = new Headers(headers);
   h.set("content-type", "text/html; charset=utf-8");
   h.set("x-frame-options", "DENY");
